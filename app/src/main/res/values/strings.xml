@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">KitsuneBox</string>
+    <string name="accessibility_keep_alive_desc">Used only to raise this app\'s process priority during dex2oat compilation so it is not reclaimed by the system. It does not read screen content or perform any actions.</string>
+</resources>

@@ -1,0 +1,282 @@
+package com.minosuko.kitsunebox.data
+
+import com.minosuko.kitsunebox.core.DiagLog
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import com.minosuko.kitsunebox.i18n.tr
+
+/** User-cancelled download: not counted as a network failure, and no error log is written. */
+class DownloadCancelledException : Exception(tr("Download cancelled (data)"))
+
+object Http {
+
+    private const val USER_AGENT = "KitsuneBox/3.0 (Android)"
+
+    suspend fun getText(url: String): String = String(getBytes(url), Charsets.UTF_8)
+
+    /**
+     * Classifies a downloaded package: an installable Android **app (APK)** rather than a flashable
+     * module zip. Both are ZIP archives, so the decision is made on their contents — an APK always
+     * carries `AndroidManifest.xml` (+ `classes.dex` / `resources.arsc`) while a Magisk/KernelSU
+     * module zip always carries the installer script `META-INF/com/google/android/update-binary`.
+     * A module that merely bundles an APK asset is therefore never misrouted.
+     *
+     * The scan streams the file in chunks (module zips can be hundreds of MB) and matches the
+     * patterns across chunk boundaries.
+     */
+    /**
+     * Classifies a downloaded package: an installable Android **app (APK)** rather than a flashable
+     * module zip. The decision is made on the **exact central-directory entry names**: an installable
+     * app always carries a root-level `AndroidManifest.xml` entry, while a flashable module zip never
+     * does (its installer script lives at `META-INF/com/google/android/update-binary`).
+     *
+     * The update-binary marker is deliberately **not** used as a negative signal: hybrid packages
+     * exist that are both (the APatch manager APK itself ships the installer script as an entry, and
+     * ordinary APKs can carry the path as data inside `classes.dex`) — a root `AndroidManifest.xml`
+     * wins, so `pm install` gets a package it can actually install.
+     */
+    fun looksLikeApk(file: java.io.File): Boolean = runCatching {
+        java.io.RandomAccessFile(file, "r").use { raf ->
+            val head = ByteArray(4)
+            raf.seek(0)
+            raf.readFully(head)
+            val zipMagic = head[0] == 0x50.toByte() && head[1] == 0x4b.toByte() &&
+                (head[2] == 0x03.toByte() && head[3] == 0x04.toByte() ||
+                    head[2] == 0x05.toByte() && head[3] == 0x06.toByte())
+            if (!zipMagic) return@use false
+            zipEntryNames(file).contains("AndroidManifest.xml")
+        }
+    }.getOrDefault(false)
+
+    /** Reads the exact entry names from the ZIP central directory (last 64 KiB + EOCD). */
+    private fun zipEntryNames(file: java.io.File): Set<String> = runCatching {
+        java.io.RandomAccessFile(file, "r").use { raf ->
+            val fileSize = raf.length()
+            val scanStart = maxOf(0L, fileSize - 65_557L)
+            raf.seek(scanStart)
+            val tail = ByteArray((fileSize - scanStart).toInt())
+            raf.readFully(tail)
+            // EOCD (PK\x05\x06), scanned backwards because a ZIP comment may follow it.
+            var eocd = -1
+            for (i in tail.size - 22 downTo 0) {
+                if (tail[i] == 0x50.toByte() && tail[i + 1] == 0x4b.toByte() &&
+                    tail[i + 2] == 0x05.toByte() && tail[i + 3] == 0x06.toByte()
+                ) {
+                    eocd = i
+                    break
+                }
+            }
+            if (eocd < 0) return@runCatching emptySet<String>()
+            val entryCount = leShort(tail, eocd + 10).toInt() and 0xffff
+            val cdSize = leInt(tail, eocd + 12)
+            val cdOffset = leInt(tail, eocd + 16)
+            if (cdOffset < 0 || cdSize <= 0 || cdOffset + cdSize.toLong() > fileSize) {
+                return@runCatching emptySet<String>()
+            }
+            raf.seek(cdOffset.toLong())
+            val cd = ByteArray(cdSize)
+            raf.readFully(cd)
+            val names = HashSet<String>()
+            var p = 0
+            var guard = 0
+            while (p + 46 <= cd.size && guard < entryCount + 8) {
+                if (!(cd[p] == 0x50.toByte() && cd[p + 1] == 0x4b.toByte() &&
+                        cd[p + 2] == 0x01.toByte() && cd[p + 3] == 0x02.toByte())
+                ) break
+                val nameLen = leShort(cd, p + 28).toInt() and 0xffff
+                val extraLen = leShort(cd, p + 30).toInt() and 0xffff
+                val commentLen = leShort(cd, p + 32).toInt() and 0xffff
+                names.add(String(cd, p + 46, nameLen, Charsets.ISO_8859_1))
+                p += 46 + nameLen + extraLen + commentLen
+                guard++
+            }
+            names
+        }
+    }.getOrDefault(emptySet())
+
+    private fun leShort(b: ByteArray, o: Int): Short =
+        ((b[o].toInt() and 0xff) or ((b[o + 1].toInt() and 0xff) shl 8)).toShort()
+
+    private fun leInt(b: ByteArray, o: Int): Int =
+        (b[o].toInt() and 0xff) or ((b[o + 1].toInt() and 0xff) shl 8) or
+            ((b[o + 2].toInt() and 0xff) shl 16) or ((b[o + 3].toInt() and 0xff) shl 24)
+
+    /**
+     * Resolves a module's *download page* URL to the direct URL of the ZIP/APK file.
+     *
+     * The magiskmodule.com community index gives each module a `zipUrl` of the form
+     * `https://www.magiskmodule.com/download/<slug>`. That is NOT a binary endpoint — it is an HTML
+     * "Download Ready" page whose primary "Download .APK/.ZIP" button links directly to the real file on
+     * GitHub Releases (e.g. `https://github.com/.../releases/download/....apk`). Downloading the page
+     * itself saved HTML as `.zip`, which is exactly why "The download is not a valid ZIP archive" kept
+     * appearing. This resolves the real link before the binary download.
+     *
+     * Returns [url] unchanged when it already looks like a direct file (ends in .zip/.apk) or when no
+     * link can be found, so the existing ZIP validation still reports a genuine failure in that case.
+     */
+    suspend fun resolveModuleDownloadUrl(url: String): String {
+        if (url.contains("magiskmodule.com/download/", ignoreCase = true).not()) return url
+        val html = runCatching { getText(url) }.getOrNull() ?: return url
+        // Find href="...": the real file link is the first href ending in .zip or .apk. HTML attributes
+        // may be single or double quoted; Next.js emits them double quoted, but handle both.
+        val hrefRegex = Regex("""href\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        val candidates = hrefRegex.findAll(html)
+            .map { it.groupValues[1].replace("&amp;", "&") }
+            .filter { it.contains("releases/download", ignoreCase = true) || it.endsWith(".zip", true) || it.endsWith(".apk", true) }
+            .toList()
+        val direct = candidates.firstOrNull {
+            it.startsWith("http://", true) || it.startsWith("https://", true)
+        } ?: candidates.firstOrNull()?.let { rel ->
+            if (rel.startsWith("/")) "https://www.magiskmodule.com$rel" else null
+        }
+        if (direct != null) {
+            DiagLog.info("http", "Resolved module download page -> $direct")
+            return direct
+        }
+        DiagLog.warn("http", "Could not resolve a direct ZIP/APK link from module download page: $url")
+        return url
+    }
+
+    /**
+     * Cheap structural check that [bytes] form a real ZIP archive: a local file header (`PK\u0003\u0004`)
+     * at offset 0, or an End-Of-Central-Directory record (`PK\u0005\u0006`) in the last 65,557 bytes.
+     *
+     * A truncated response, an HTML error/"please wait" page, or a magiskmodule.com web route saved as
+     * `.zip` all fail this check. Validating right after download is the only way to stop a corrupt file
+     * ever reaching the installer — the installer's own check would otherwise only report the failure
+     * much later, with a cryptic message.
+     */
+    fun isValidZip(bytes: ByteArray): Boolean {
+        if (bytes.size < 22) return false
+        // Local file header at the very start (standard and self-extracting archives).
+        if (bytes[0] == 0x50.toByte() && bytes[1] == 0x4b.toByte() &&
+            bytes[2] == 0x03.toByte() && bytes[3] == 0x04.toByte()
+        ) return true
+        // EOCD record within the last 65,557 bytes (ZIP comment can be up to 64 KiB).
+        val start = maxOf(0, bytes.size - 65_557)
+        for (i in bytes.size - 22 downTo start) {
+            if (bytes[i] == 0x50.toByte() && bytes[i + 1] == 0x4b.toByte() &&
+                bytes[i + 2] == 0x05.toByte() && bytes[i + 3] == 0x06.toByte()
+            ) return true
+        }
+        return false
+    }
+
+    suspend fun getBytes(
+        url: String,
+        /** Kept last so the trailing-lambda form `getBytes(url) { read, total -> ... }` still works. */
+        onProgress: ((read: Long, total: Long) -> Unit)? = null,
+    ): ByteArray = withContext(Dispatchers.IO) {
+        var connection: HttpURLConnection? = null
+        var completionHandle: kotlinx.coroutines.DisposableHandle? = null
+        try {
+            connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 15_000
+                readTimeout = 30_000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", USER_AGENT)
+                // Neutral Accept header: asking for text formats first can make some servers reply with
+                // an HTML page instead of the binary ZIP we are downloading. `*/*` keeps JSON APIs
+                // working (getText uses this too) while letting file hosts serve the real bytes.
+                setRequestProperty("Accept", "*/*")
+            }
+            // On cancel, disconnect so the blocking read returns immediately instead of waiting for the timeout.
+            completionHandle = currentCoroutineContext().job.invokeOnCompletion { cause ->
+                if (cause != null) runCatching { connection?.disconnect() }
+            }
+            val code = connection.responseCode
+            if (code !in 200..299) {
+                val errorBody = connection.errorStream?.readBytes()?.toString(Charsets.UTF_8)?.take(180).orEmpty()
+                throw HttpException("HTTP $code ${connection.responseMessage.orEmpty()}".trim() + if (errorBody.isNotBlank()) " | $errorBody" else "")
+            }
+            val total = connection.contentLengthLong.takeIf { it > 0 } ?: -1L
+            val output = ByteArrayOutputStream(if (total > 0) total.toInt() else 16 * 1024)
+            connection.inputStream.use { input ->
+                val buffer = ByteArray(16 * 1024)
+                var readTotal = 0L
+                while (true) {
+                    // On user cancel the coroutine is no longer active; throw a dedicated exception and skip the network-failure log.
+                    val job = currentCoroutineContext()[kotlinx.coroutines.Job]
+                    if (job?.isActive == false) throw DownloadCancelledException()
+                    val read = try {
+                        input.read(buffer)
+                    } catch (t: Throwable) {
+                        // cancel disconnects, making the blocking read return immediately; classify this the same way (as a cancellation).
+                        if (currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive == false) {
+                            throw DownloadCancelledException()
+                        }
+                        throw t
+                    }
+                    if (read < 0) break
+                    output.write(buffer, 0, read)
+                    readTotal += read
+                    onProgress?.invoke(readTotal, total)
+                }
+            }
+            val bytes = output.toByteArray()
+            DiagLog.info("http", "GET $url -> ${bytes.size}B")
+            bytes
+        } catch (t: DownloadCancelledException) {
+            throw t
+        } catch (t: CancellationException) {
+            throw t
+        } catch (t: Throwable) {
+            DiagLog.error("http", tr("GET {0} failed", url), t)
+            throw t
+        } finally {
+            completionHandle?.dispose()
+            connection?.disconnect()
+        }
+    }
+
+    /**
+     * POSTs [body] as JSON and returns the response text.
+     *
+     * The body is **never** written to the diagnostics log, so callers can safely post sensitive
+     * payloads (tokens, certificates) without them ending up in the in-memory report.
+     */
+    suspend fun postJson(
+        url: String,
+        body: ByteArray,
+        headers: Map<String, String> = emptyMap(),
+        timeoutMs: Int = 30_000,
+    ): String = withContext(Dispatchers.IO) {
+        var connection: HttpURLConnection? = null
+        try {
+            connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 15_000
+                readTimeout = timeoutMs
+                doOutput = true
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", USER_AGENT)
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Accept", "application/json")
+                headers.forEach { (key, value) -> setRequestProperty(key, value) }
+            }
+            connection.outputStream.use { it.write(body) }
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val text = stream?.readBytes()?.toString(Charsets.UTF_8).orEmpty()
+            DiagLog.info("http", tr("POST {0} -> HTTP {1} ({2}B omitted)", URL(url).host, code, body.size))
+            if (code !in 200..299) {
+                throw HttpException("HTTP $code ${connection.responseMessage.orEmpty()}".trim() + if (text.isNotBlank()) " | ${text.take(180)}" else "")
+            }
+            text
+        } catch (t: Throwable) {
+            DiagLog.error("http", tr("POST {0} failed: {1}: {2}", runCatching { URL(url).host }.getOrDefault("?"), t.javaClass.simpleName, t.message))
+            throw t
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    class HttpException(message: String) : Exception(message)
+}

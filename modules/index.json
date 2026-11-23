@@ -1,0 +1,191 @@
+{
+  "version": 1,
+  "updatedAt": "2026-11-16",
+  "categories": [
+    { "id": "root", "title": "Root managers", "order": 1 },
+    { "id": "zygisk", "title": "Zygisk implementations", "order": 2 },
+    { "id": "lsposed", "title": "LSPosed frameworks", "order": 3 },
+    { "id": "hide", "title": "App hiding", "order": 4 },
+    { "id": "meta", "title": "Mount modules", "order": 5 },
+    { "id": "tee", "title": "TEE simulation", "order": 6 },
+    { "id": "ad", "title": "Ad blocking", "order": 7 }
+  ],
+  "modules": [
+    {
+      "id": "apatch",
+      "name": "APatch",
+      "category": "root",
+      "repo": "bmax121/APatch",
+      "description": "Kernel-patch-based root solution with module support"
+    },
+    {
+      "id": "aster",
+      "name": "Aster",
+      "category": "root",
+      "repo": "LyraVoid/Aster",
+      "description": "Single-UI root manager based on KernelPatch"
+    },
+    {
+      "id": "bakasu",
+      "name": "BakaSU",
+      "category": "root",
+      "repo": "Baka-SU/BakaSU",
+      "description": "KernelSU-based root solution (ReSukiSU branch)"
+    },
+    {
+      "id": "folkpatch",
+      "name": "FolkPatch",
+      "category": "root",
+      "repo": "LyraVoid/FolkPatch",
+      "description": "Gain root by patching the boot image"
+    },
+    {
+      "id": "kernelsu",
+      "name": "KernelSU",
+      "category": "root",
+      "repo": "tiann/KernelSU",
+      "description": "Kernel-level root solution"
+    },
+    {
+      "id": "kernelsu-next",
+      "name": "KernelSU-Next",
+      "category": "root",
+      "repo": "KernelSU-Next/KernelSU-Next",
+      "description": "Community successor to KernelSU"
+    },
+    {
+      "id": "magisk",
+      "name": "Magisk",
+      "category": "root",
+      "repo": "topjohnwu/Magisk",
+      "description": "Classic system-level root and module manager"
+    },
+    {
+      "id": "magisk-alpha",
+      "name": "Magisk-Alpha",
+      "category": "root",
+      "repo": "vvb2060/Magisk",
+      "description": "Testing branch of Magisk"
+    },
+    {
+      "id": "sukisu",
+      "name": "SukiSU",
+      "category": "root",
+      "repo": "SukiSU-Ultra/SukiSU-Ultra",
+      "description": "KernelSU-based root solution with KPM support"
+    },
+    {
+      "id": "zygisk-next",
+      "name": "Zygisk-Next",
+      "category": "zygisk",
+      "repo": "Dr-TSNG/ZygiskNext",
+      "description": "Magisk-independent Zygisk implementation (newer versions closed-source; continued by ReZygisk)"
+    },
+    {
+      "id": "rezygisk",
+      "name": "ReZygisk",
+      "category": "zygisk",
+      "repo": "PerformanC/ReZygisk",
+      "description": "Open-source continuation of Zygisk Next, pure C rewrite, supports Magisk / KernelSU / APatch"
+    },
+    {
+      "id": "lsposed",
+      "name": "LSPosed",
+      "category": "lsposed",
+      "repo": "LSPosed/LSPosed",
+      "description": "Xposed framework based on Zygisk / Riru"
+    },
+    {
+      "id": "vector",
+      "name": "Vector",
+      "category": "lsposed",
+      "repo": "JingMatrix/Vector",
+      "description": "Modernized rewrite of LSPosed"
+    },
+    {
+      "id": "hma",
+      "name": "HMA",
+      "category": "hide",
+      "repo": "Dr-TSNG/Hide-My-Applist",
+      "description": "Hide app lists to avoid detection"
+    },
+    {
+      "id": "hma-oss",
+      "name": "HMA-OSS",
+      "category": "hide",
+      "repo": "frknkrc44/HMA-OSS",
+      "description": "Open-source branch of HMA"
+    },
+    {
+      "id": "magicmount",
+      "name": "MagicMount",
+      "category": "meta",
+      "repo": "5ec1cff/MagicMountStandalone",
+      "description": "Standalone module mounting tool"
+    },
+    {
+      "id": "mountify",
+      "name": "Mountify",
+      "category": "meta",
+      "repo": "backslashxx/mountify",
+      "description": "Globally mount modules via OverlayFS"
+    },
+    {
+      "id": "nomount",
+      "name": "NoMount",
+      "category": "meta",
+      "repo": "maxsteeel/nomount",
+      "description": "VFS path redirection framework, mount-free module injection"
+    },
+    {
+      "id": "hybridmount",
+      "name": "HyBridMount",
+      "category": "meta",
+      "repo": "Hybrid-Mount/meta-hybrid_mount",
+      "description": "Hybrid mount meta-module for KernelSU / APatch; picks OverlayFS / Magic Mount / VFS per rules"
+    },
+    {
+      "id": "tricky-store",
+      "name": "Tricky Store",
+      "category": "tee",
+      "repo": "5ec1cff/TrickyStore",
+      "description": "Certificate chain and key attestation simulation"
+    },
+    {
+      "id": "tricky-store-oss",
+      "name": "TrickyStore-OSS",
+      "category": "tee",
+      "repo": "beakthoven/TrickyStoreOSS",
+      "description": "Open-source alternative implementation of Tricky Store"
+    },
+    {
+      "id": "tricky-addon-enhanced",
+      "name": "Tricky Addon Enhanced",
+      "category": "tee",
+      "repo": "Enginex0/tricky-addon-enhanced",
+      "description": "Enhanced configuration add-on for Tricky Store",
+      "note": "Auxiliary add-on, can be installed alongside Tricky Store"
+    },
+    {
+      "id": "teesimulator",
+      "name": "TEE Simulator",
+      "category": "tee",
+      "repo": "JingMatrix/TEESimulator",
+      "description": "Software simulation of hardware-level keys and key attestation (upstream main repo)"
+    },
+    {
+      "id": "teesimulator-rs",
+      "name": "TEE Simulator-RS",
+      "category": "tee",
+      "repo": "Enginex0/TEESimulator-RS",
+      "description": "Community fork of TEESimulator"
+    },
+    {
+      "id": "adguard-home",
+      "name": "AdGuard Home For Android",
+      "category": "ad",
+      "repo": "liuzq2002/Adguard-Home-For-Magisk-Mod",
+      "description": "AdGuard Home Magisk module (maintained by Chunmeng Wuhen)"
+    }
+  ]
+}

@@ -1,0 +1,40 @@
+# ---- Android / Gradle ----
+*.iml
+.gradle/
+.kotlin/
+build/
+app/build/
+captures/
+.externalNativeBuild/
+.cxx/
+local.properties
+.idea/
+.DS_Store
+Thumbs.db
+
+# Toolchain unpacked by the Gradle plugin (kept local, never committed)
+.toolchain/
+
+# ---- Build outputs (downloadable from GitHub Releases instead) ----
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+hs_err_pid*.log
+
+# ---- Signing material (never commit) ----
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+keybox*.xml
+keystore.properties
+signing.properties
+signing/
+
+# ---- Working files ----
+.workbuddy/
+Kitsune.jpg

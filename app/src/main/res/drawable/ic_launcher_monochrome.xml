@@ -1,0 +1,14 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- KitsuneBox monochrome: kitsune mask silhouette with ear notches and eye slits. -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M36,25 L50,34 L58,34 L72,25 L76,46 C76,61 68,72 54,79 C40,72 32,61 32,46 Z
+            M46,50 C48.2,50 50,52 50,54.5 C50,57 48.2,58.5 46,58.5 C43.8,58.5 42,57 42,54.5 C42,52 43.8,50 46,50 Z
+            M62,50 C64.2,50 66,52 66,54.5 C66,57 64.2,58.5 62,58.5 C59.8,58.5 58,57 58,54.5 C58,52 59.8,50 62,50 Z
+            M54,62 L57,64 L54,66.5 L51,64 Z" />
+</vector>

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">KitsuneBox</string>
+    <string name="accessibility_keep_alive_desc">僅用於在 dex2oat 編譯期間提升本應用程式執行優先權，避免被系統回收；不會讀取螢幕內容，也不會執行任何操作。</string>
+</resources>

@@ -1,0 +1,2043 @@
+package com.minosuko.kitsunebox
+
+import android.app.Application
+import android.content.Context
+import android.net.Uri
+import android.provider.Settings
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.minosuko.kitsunebox.core.BackupEntry
+import com.minosuko.kitsunebox.core.BackupScan
+import com.minosuko.kitsunebox.core.BackupStore
+import com.minosuko.kitsunebox.core.DexoptApp
+import com.minosuko.kitsunebox.core.DexoptJob
+import com.minosuko.kitsunebox.core.DexoptMode
+import com.minosuko.kitsunebox.core.DexoptPrefs
+import com.minosuko.kitsunebox.core.DexoptReport
+import com.minosuko.kitsunebox.core.DexoptReportStore
+import com.minosuko.kitsunebox.core.DexoptRunner
+import com.minosuko.kitsunebox.core.DexoptRuntime
+import com.minosuko.kitsunebox.core.DexoptScope
+import com.minosuko.kitsunebox.core.DexoptService
+import com.minosuko.kitsunebox.core.DexoptStore
+import com.minosuko.kitsunebox.core.DexoptThreads
+import com.minosuko.kitsunebox.core.DiagLog
+import com.minosuko.kitsunebox.core.listDexoptApps
+import com.minosuko.kitsunebox.core.InstallResult
+import com.minosuko.kitsunebox.core.KeyboxInstaller
+import com.minosuko.kitsunebox.core.KeyboxMeta
+import com.minosuko.kitsunebox.core.KeyboxParser
+import com.minosuko.kitsunebox.core.ModuleLoadChecker
+import com.minosuko.kitsunebox.core.ModuleLoadStatus
+import com.minosuko.kitsunebox.core.ModuleUpdateChecker
+import com.minosuko.kitsunebox.core.CatalogDownload
+import com.minosuko.kitsunebox.core.CatalogDownloadStore
+import com.minosuko.kitsunebox.core.CatalogIndex
+import com.minosuko.kitsunebox.core.CatalogModule
+import com.minosuko.kitsunebox.core.ModuleCatalogStore
+import com.minosuko.kitsunebox.core.ModuleRelease
+import com.minosuko.kitsunebox.core.ModuleUpdateItem
+import com.minosuko.kitsunebox.core.RevocationStore
+import com.minosuko.kitsunebox.core.DownloadedModule
+import com.minosuko.kitsunebox.core.ModuleDownloadStore
+import com.minosuko.kitsunebox.core.ModuleInstaller
+import com.minosuko.kitsunebox.core.AttestationChecker
+import com.minosuko.kitsunebox.core.AttestationResult
+import com.minosuko.kitsunebox.core.RootChecker
+import com.minosuko.kitsunebox.core.RootInfo
+import com.minosuko.kitsunebox.core.InstalledModule
+import com.minosuko.kitsunebox.core.Shell
+import com.minosuko.kitsunebox.core.shQuote
+import com.minosuko.kitsunebox.core.TrickyStoreScan
+import com.minosuko.kitsunebox.core.TrickyStoreScanner
+import com.minosuko.kitsunebox.data.AppSettings
+import com.minosuko.kitsunebox.data.currentBootId
+import com.minosuko.kitsunebox.data.DarkMode
+import com.minosuko.kitsunebox.data.DownloadCancelledException
+import com.minosuko.kitsunebox.data.Http
+import com.minosuko.kitsunebox.data.InstallPreview
+import com.minosuko.kitsunebox.data.KeyboxItem
+import com.minosuko.kitsunebox.data.KeyboxRepository
+import com.minosuko.kitsunebox.data.SettingsStore
+import com.minosuko.kitsunebox.data.SourceResult
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import com.minosuko.kitsunebox.i18n.AppLanguage
+import com.minosuko.kitsunebox.i18n.I18n
+import com.minosuko.kitsunebox.i18n.tr
+
+data class InstallUi(
+    val uid: String,
+    val name: String,
+    val phase: String,
+    val fraction: Float,
+    val running: Boolean,
+    val result: InstallResult? = null,
+)
+
+/** Full state of the module update check page. */
+data class ModuleUpdateUi(
+    val items: List<ModuleUpdateItem> = emptyList(),
+    val loading: Boolean = false,
+    /** Check progress: done / total, used for the live progress bar. */
+    val checked: Int = 0,
+    val total: Int = 0,
+    val error: String? = null,
+    val checkedAt: Long? = null,
+    val files: List<DownloadedModule> = emptyList(),
+    /** Module id currently downloading -> progress. */
+    val downloading: Map<String, DownloadProgress> = emptyMap(),
+    /** Module id currently installing (non-null means an install is in progress). */
+    val installingId: String? = null,
+    /** Install result message, shown via toast and then cleared. */
+    val installMessage: String? = null,
+)
+
+/** State of the dex2oat compile page. */
+data class DexoptUi(
+    /** All apps (including system), compile targets filtered by [scope]. */
+    val apps: List<DexoptApp> = emptyList(),
+    val loadingApps: Boolean = false,
+    val scope: DexoptScope = DexoptScope.CURRENT_USER,
+    val mode: DexoptMode = DexoptMode.SPEED_PROFILE,
+    val threads: DexoptThreads = DexoptThreads.SYSTEM,
+    val runtime: DexoptRuntime = DexoptRuntime(),
+    val savedJob: DexoptJob? = null,
+    val reports: List<DexoptReport> = emptyList(),
+    val error: String? = null,
+) {
+    /** Apps to compile for the current scope. */
+    val scopedApps: List<DexoptApp> get() = apps.filter { scope.includeSystem || !it.isSystem }
+}
+
+/** State of the module download page. */
+data class CatalogUi(
+    val index: CatalogIndex = CatalogIndex(1, null, emptyList(), emptyList()),
+    val indexSource: String = "Built-in repo",
+    val indexAt: Long = 0L,
+    val loadingIndex: Boolean = false,
+    /** Whether the index file is ready (local cache / bundled copy / online refresh, whichever finishes); categories cannot be entered before it is ready. */
+    val indexReady: Boolean = false,
+    val releases: Map<String, ModuleRelease> = emptyMap(),
+    val loadingReleases: Boolean = false,
+    val releaseChecked: Int = 0,
+    val releaseTotal: Int = 0,
+    val error: String? = null,
+    val downloading: Map<String, DownloadProgress> = emptyMap(),
+    val files: List<CatalogDownload> = emptyList(),
+    /** Online module search (mmrl.dev repository): the active query and its results, with a busy flag for the skeleton loader. */
+    val searchQuery: String = "",
+    val searchResults: List<CatalogModule> = emptyList(),
+    val searching: Boolean = false,
+    val searchDone: Boolean = false,
+    /** Server-side search page currently loaded (magiskmodule.com `page` parameter). */
+    val searchPage: Int = 1,
+    /** Whether more server-side search pages may follow the one currently shown. */
+    val searchHasMore: Boolean = false,
+)
+
+data class DownloadProgress(
+    val name: String,
+    val read: Long,
+    val total: Long,
+    val fraction: Float,
+)
+
+/** State of the built-in repo (the project's own `modules/index.json`), independent from the merged MMRL catalog. */
+data class BuiltInUi(
+    val index: CatalogIndex = CatalogIndex(1, null, emptyList(), emptyList()),
+    val indexAt: Long = 0L,
+    val loadingIndex: Boolean = false,
+    /** GitHub Release metadata (repo -> release) for the built-in modules, used to resolve their download asset. */
+    val releases: Map<String, ModuleRelease> = emptyMap(),
+)
+
+/** State of the "Manage Module" tab: the list of installed modules with enable/disable/remove controls. */
+data class ModuleManagerUi(
+    val modules: List<InstalledModule> = emptyList(),
+    val loading: Boolean = false,
+    val error: String? = null,
+)
+
+data class AppState(
+    val rootChecking: Boolean = true,
+    val root: RootInfo? = null,
+    val scanning: Boolean = false,
+    val scan: TrickyStoreScan? = null,
+    val targetPath: String? = null,
+    val currentMeta: KeyboxMeta? = null,
+    val currentError: String? = null,
+    val sources: List<SourceResult> = emptyList(),
+    val keysLoading: Boolean = false,
+    val keysLoadedOnce: Boolean = false,
+    val refreshDone: Int = 0,
+    val refreshTotal: Int = 2,
+    val showArchived: Boolean = false,
+    val install: InstallUi? = null,
+    val message: String? = null,
+    /** Stage A product: ready in the preview but not yet written. */
+    val preview: InstallPreview? = null,
+    val previewLoading: Boolean = false,
+    val backups: BackupScan? = null,
+    val backupsLoading: Boolean = false,
+    val moduleLoad: ModuleLoadStatus? = null,
+    val moduleLoadChecking: Boolean = false,
+    val installingModule: Boolean = false,
+    val attestation: AttestationResult? = null,
+    val attestationRunning: Boolean = false,
+    /** Revocation-list cache: time of the last successful fetch and number of entries (0 means never fetched). */
+    val revocationAt: Long = 0L,
+    val revocationCount: Int = 0,
+    val revocationUpdating: Boolean = false,
+    val moduleUpdates: ModuleUpdateUi = ModuleUpdateUi(),
+    val catalog: CatalogUi = CatalogUi(),
+    /** Manage Module tab: installed modules + enable/disable/remove. */
+    val manageModules: ModuleManagerUi = ModuleManagerUi(),
+    /** The built-in repo (project's own modules/index.json), kept separate from the merged catalog. */
+    val builtIn: BuiltInUi = BuiltInUi(),
+    val dexopt: DexoptUi = DexoptUi(),
+    /** Live install log (Magisk / KernelSU / APatch style), appended by the module installer. */
+    val installLog: List<com.minosuko.kitsunebox.core.ModuleInstaller.LogLine> = emptyList(),
+    /** Whether a module install is running (drives the install-log screen's busy state). */
+    val installLogActive: Boolean = false,
+) {
+    val allItems: List<KeyboxItem> get() = sources.flatMap { it.items }
+}
+
+class AppViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val settingsStore = SettingsStore(application)
+
+    private val _settings = MutableStateFlow(settingsStore.load())
+    val settings: StateFlow<AppSettings> = _settings.asStateFlow()
+
+    private val _state = MutableStateFlow(AppState(showArchived = _settings.value.showArchivedByDefault))
+    val state: StateFlow<AppState> = _state.asStateFlow()
+
+    /** Bytes downloaded during the preview stage live only here; never written to disk or logged. */
+    private var pendingBytes: ByteArray? = null
+
+    /** SHA-256 of the last successful write, used as a reference for the module-load check. */
+    private var lastWrittenSha: String? = null
+
+    init {
+        // "Awaiting reboot" markers are only valid for the boot session they were recorded in. If the
+        // boot id changed, a reboot happened, so the installs are now active — clear the stale set.
+        val bootId = currentBootId()
+        if (_settings.value.awaitingRebootIds.isNotEmpty() && _settings.value.awaitingRebootBootId != bootId) {
+            updateSettings { it.copy(awaitingRebootIds = emptySet(), awaitingRebootBootId = bootId) }
+        } else if (_settings.value.awaitingRebootBootId != bootId) {
+            updateSettings { it.copy(awaitingRebootBootId = bootId) }
+        }
+        // Restore the compile parameters and reports from last time.
+        val app = getApplication<Application>()
+        _state.update {
+            it.copy(
+                dexopt = it.dexopt.copy(
+                    scope = DexoptPrefs.loadScope(app),
+                    mode = DexoptPrefs.loadMode(app),
+                    threads = DexoptPrefs.loadThreads(app),
+                    reports = DexoptReportStore.load(app),
+                ),
+            )
+        }
+        // The dex2oat runner is a singleton; the UI only mirrors its state. When compilation finishes (running flips from true to false) refresh the reports.
+        viewModelScope.launch {
+            var wasRunning = false
+            DexoptRunner.state.collect { runtime ->
+                _state.update { it.copy(dexopt = it.dexopt.copy(runtime = runtime)) }
+                if (wasRunning && !runtime.running) {
+                    val reports = DexoptReportStore.load(getApplication())
+                    _state.update { it.copy(dexopt = it.dexopt.copy(reports = reports)) }
+                }
+                wasRunning = runtime.running
+            }
+        }
+    }
+
+    private var started = false
+
+    fun start() {
+        // Configuration changes/recomposition may call start again; the one-shot flag guarantees only a real cold start auto-detects.
+        if (started) return
+        started = true
+        refreshRevocationInfo()
+        _state.update {
+            it.copy(dexopt = it.dexopt.copy(savedJob = DexoptStore.load(getApplication())))
+        }
+        // Module Repo: refresh both repo indexes online on app open, but only when the cached copy
+        // is older than the auto-refresh TTL — quick re-opens cost no HTTP requests. Failures are
+        // silent (the cached/bundled copy stays on screen); release lookups keep their own 6 h cache.
+        autoRefreshCatalog()
+        autoRefreshBuiltInIndex()
+        if (_settings.value.autoCheckRoot) {
+            refreshRoot()
+            runAttestation()
+        } else {
+            viewModelScope.launch { prepareWithoutRootProbe() }
+        }
+    }
+
+    /** Fetch on demand the first time the key store is entered; not triggered again afterwards. */
+    fun ensureKeysLoaded() {
+        if (_state.value.keysLoadedOnce || _state.value.keysLoading) return
+        loadKeys()
+    }
+
+    private suspend fun prepareWithoutRootProbe() {
+        _state.update { it.copy(rootChecking = false, root = null) }
+        scanModule(false)
+    }
+
+    fun refreshRoot() {
+        viewModelScope.launch { refreshAll() }
+    }
+
+    suspend fun refreshAll() {
+        _state.update { it.copy(rootChecking = true) }
+        val info = RootChecker.detect()
+        _state.update { it.copy(rootChecking = false, root = info) }
+        scanModule(info.granted)
+        // Populate the installed-module list on cold start as well. The WebUI route resolves its target
+        // from this list, so without it "Open Web" from the catalog rendered a blank page until the user
+        // had visited the Manage Module tab at least once.
+        refreshInstalledModules()
+        // Pull-to-refresh also re-runs the module update check so the home pill stays fresh.
+        loadModuleUpdates()
+    }
+
+    fun rescan() {
+        viewModelScope.launch { scanModule(_state.value.root?.granted == true) }
+    }
+
+    private suspend fun scanModule(granted: Boolean) {
+        if (!granted) {
+            val empty = TrickyStoreScan(
+                module = com.minosuko.kitsunebox.core.ModuleInfo(false, null, null, null, null, null),
+                candidates = emptyList(),
+                defaultTarget = TrickyStoreScanner.PRIMARY_TARGET,
+                warnings = listOf(tr("Root permission not granted; cannot read /data/adb")),
+            )
+            val saved = _settings.value.savedTarget
+            _state.update {
+                it.copy(
+                    scan = empty,
+                    scanning = false,
+                    targetPath = saved ?: empty.defaultTarget,
+                    currentMeta = null,
+                )
+            }
+            return
+        }
+        _state.update { it.copy(scanning = true) }
+        val scan = TrickyStoreScanner.scan()
+        val saved = _settings.value.savedTarget
+        val target = saved
+            ?: _state.value.targetPath
+            ?: scan.defaultTarget
+        _state.update {
+            it.copy(
+                scan = scan,
+                scanning = false,
+                targetPath = target,
+            )
+        }
+        loadCurrentKeybox(target)
+    }
+
+    private suspend fun loadCurrentKeybox(path: String) {
+        val result = Shell.su("cat ${quotePath(path)}")
+        if (!result.ok) {
+            _state.update { it.copy(currentMeta = null, currentError = tr("Read failed: {0}", result.brief())) }
+            return
+        }
+        val bytes = result.out.toByteArray(Charsets.UTF_8)
+        if (bytes.isEmpty()) {
+            _state.update { it.copy(currentMeta = null, currentError = tr("File is empty or does not exist")) }
+            return
+        }
+        val meta = KeyboxParser.parse(bytes)
+        _state.update { it.copy(currentMeta = meta, currentError = meta.error) }
+    }
+
+    fun selectTarget(path: String) {
+        updateSettings { it.copy(savedTarget = path) }
+        _state.update { it.copy(targetPath = path) }
+        viewModelScope.launch {
+            loadCurrentKeybox(path)
+            loadBackups()
+        }
+    }
+
+    fun loadKeys() {
+        if (_state.value.keysLoading) return
+        viewModelScope.launch { refreshKeys() }
+    }
+
+    suspend fun refreshKeys() {
+        if (_state.value.keysLoading) return
+        _state.update { it.copy(keysLoading = true, refreshDone = 0, refreshTotal = 2) }
+        val sources = KeyboxRepository.loadAll { done, total ->
+            _state.update { it.copy(refreshDone = done, refreshTotal = total) }
+        }
+        _state.update { it.copy(sources = sources, keysLoading = false, keysLoadedOnce = true) }
+    }
+
+    // ---------------------------------------------------------------- Install preview (stage A)
+
+    /** Download + parse + validate; read-only, produces no device writes. */
+    fun prepareInstall(item: KeyboxItem) {
+        val url = item.downloadUrl
+        if (url == null) {
+            _state.update { it.copy(message = tr("{0} requires a CAPTCHA. Please open it in a browser", item.sourceTitle)) }
+            return
+        }
+        if (_state.value.previewLoading || _state.value.install?.running == true) return
+        val target = _state.value.targetPath
+        if (target.isNullOrBlank()) {
+            _state.update { it.copy(message = tr("No replacement target selected. Choose a path on the Home screen first")) }
+            return
+        }
+
+        viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    previewLoading = true,
+                    install = InstallUi(item.uid, item.name, tr("Downloading"), 0.02f, running = true),
+                )
+            }
+            try {
+                val bytes = Http.getBytes(url) { read, total ->
+                    val fraction = if (total > 0) (read.toFloat() / total.toFloat()) * 0.9f else 0.02f
+                    val label = if (total > 0) {
+                        tr("Downloading {0}KB / {1}KB", read / 1024, total / 1024)
+                    } else {
+                        tr("Downloading {0}KB", read / 1024)
+                    }
+                    _state.update { state ->
+                        state.install?.let {
+                            state.copy(install = it.copy(phase = label, fraction = fraction.coerceIn(0.02f, 0.9f)))
+                        } ?: state
+                    }
+                }
+                val preview = buildPreview(
+                    bytes = bytes,
+                    origin = item.sourceTitle,
+                    fileName = item.name.ifBlank { "keybox.xml" },
+                    expectedSha256 = item.sha256,
+                    item = item,
+                    target = target,
+                )
+                pendingBytes = bytes.takeIf { preview.canConfirm }
+                _state.update { it.copy(previewLoading = false, install = null, preview = preview) }
+                DiagLog.info("preview", tr("Preview ready. Can confirm={0}, issues={1}", preview.canConfirm, preview.issues.size))
+            } catch (t: Throwable) {
+                DiagLog.error("preview", tr("Download failed"), t)
+                _state.update {
+                    it.copy(
+                        previewLoading = false,
+                        install = null,
+                        message = tr("Download failed: {0}: {1}", t.javaClass.simpleName, t.message),
+                    )
+                }
+            }
+        }
+    }
+
+    /** Local import: the user picks an xml file, which also goes through the preview first. */
+    fun prepareLocalImport(uri: Uri) {
+        if (_state.value.previewLoading || _state.value.install?.running == true) return
+        val target = _state.value.targetPath
+        if (target.isNullOrBlank()) {
+            _state.update { it.copy(message = tr("No replacement target selected. Choose a path on the Home screen first")) }
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(previewLoading = true) }
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    getApplication<Application>().contentResolver.openInputStream(uri)?.use { stream ->
+                        val buffer = java.io.ByteArrayOutputStream()
+                        val chunk = ByteArray(16 * 1024)
+                        var total = 0
+                        while (true) {
+                            val read = stream.read(chunk)
+                            if (read < 0) break
+                            total += read
+                            if (total > MAX_IMPORT_BYTES) error(tr("File exceeds {0}MB", MAX_IMPORT_BYTES / 1024 / 1024))
+                            buffer.write(chunk, 0, read)
+                        }
+                        buffer.toByteArray()
+                    } ?: error(tr("Cannot read the selected file"))
+                }
+                val name = uri.lastPathSegment?.substringAfterLast('/') ?: "keybox.xml"
+                val preview = buildPreview(
+                    bytes = bytes,
+                    origin = tr("Local file"),
+                    fileName = name,
+                    expectedSha256 = null,
+                    item = null,
+                    target = target,
+                )
+                pendingBytes = bytes.takeIf { preview.canConfirm }
+                _state.update { it.copy(previewLoading = false, preview = preview) }
+            } catch (t: Throwable) {
+                DiagLog.error("preview", tr("Local import failed"), t)
+                _state.update {
+                    it.copy(
+                        previewLoading = false,
+                        message = tr("Import failed: {0}: {1}", t.javaClass.simpleName, t.message),
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Reusable pre-processing for stage A: parse bytes -> compare with the index hash -> summarise the preview and the issue list.
+     * Any failed check is written into [InstallPreview.issues] so the UI blocks entering the confirm state.
+     */
+    private suspend fun buildPreview(
+        bytes: ByteArray,
+        origin: String,
+        fileName: String,
+        expectedSha256: String?,
+        item: KeyboxItem?,
+        target: String,
+    ): InstallPreview {
+        val meta = KeyboxParser.parse(bytes)
+        val current = _state.value.currentMeta
+        val currentSha = readCurrentSha(target)
+        val issues = mutableListOf<String>()
+        val warnings = mutableListOf<String>()
+
+        if (bytes.size > MAX_IMPORT_BYTES) issues += tr("File too large ({0}KB), beyond the acceptable range.", bytes.size / 1024)
+        if (!meta.valid) issues += tr("Invalid structure: {0}", meta.error ?: tr("Unknown error"))
+        if (expectedSha256.isNullOrBlank()) {
+            warnings += tr("The source provided no checksum. Only structure and certificate checks were performed, so the download cannot be confirmed to match the index.")
+        } else if (!expectedSha256.equals(meta.sha256, ignoreCase = true)) {
+            issues += tr("SHA-256 does not match the source index (index {0}… / actual {1}…).", expectedSha256.take(16), meta.sha256.take(16))
+        }
+        if (current != null && current.deviceId != null && meta.deviceId != null &&
+            current.deviceId != meta.deviceId
+        ) {
+            warnings += tr("DeviceID will change: {0} — {1}.", current.deviceId, meta.deviceId)
+        }
+        if (current != null && current.sha256.equals(meta.sha256, ignoreCase = true)) {
+            warnings += tr("Content is identical to the existing file on the device; replacing it would change nothing.")
+        }
+        if (currentSha == null) {
+            warnings += tr("The current file on the device cannot be read; a new file will be created on replacement.")
+        }
+
+        return InstallPreview(
+            origin = origin,
+            fileName = fileName,
+            targetPath = target,
+            meta = meta,
+            expectedSha256 = expectedSha256,
+            indexItem = item,
+            currentMeta = current,
+            currentSha = currentSha,
+            issues = issues,
+            warnings = warnings,
+            sourceItemUid = item?.uid,
+        )
+    }
+
+    private suspend fun readCurrentSha(path: String): String? {
+        if (_state.value.root?.granted != true) return null
+        val result = Shell.su("cat ${quotePath(path)} 2>/dev/null")
+        if (!result.ok || result.out.isEmpty()) return null
+        return KeyboxMeta.sha256Hex(result.out.toByteArray(Charsets.UTF_8))
+    }
+
+    fun cancelPreview() {
+        pendingBytes = null
+        _state.update { it.copy(preview = null) }
+        DiagLog.info("preview", tr("Preview cancelled by the user; nothing was written"))
+    }
+
+    /** Stage B: only after user confirmation is anything written to disk; still goes through KeyboxInstaller's backup -> write -> verify -> rollback. */
+    fun confirmPreview() {
+        val preview = _state.value.preview ?: return
+        val bytes = pendingBytes
+        if (bytes == null) {
+            _state.update { it.copy(message = tr("The preview has expired. Please select again")) }
+            return
+        }
+        if (!preview.canConfirm) {
+            _state.update { it.copy(message = tr("The preview failed validation and cannot be written")) }
+            return
+        }
+        if (_state.value.install?.running == true) return
+
+        _state.update { it.copy(preview = null) }
+        viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    install = InstallUi(
+                        uid = preview.sourceItemUid ?: "local",
+                        name = preview.fileName,
+                        phase = tr("Preparing to write"),
+                        fraction = 0.02f,
+                        running = true,
+                    ),
+                )
+            }
+            try {
+                val result = KeyboxInstaller.install(preview.targetPath, bytes) { progress ->
+                    updateInstall(progress.phase, 0.05f + progress.fraction * 0.85f)
+                }
+                pendingBytes = null
+                if (result.success) lastWrittenSha = result.sha256
+                _state.update {
+                    it.copy(
+                        install = it.install?.copy(
+                            running = false,
+                            fraction = 1f,
+                            phase = if (result.success) tr("Done") else result.title,
+                            result = result,
+                        ),
+                        message = if (result.success) tr("Replacement complete") else result.title,
+                    )
+                }
+                DiagLog.info("install", tr("Result {0}", result.title))
+                scanModule(true)
+                loadBackups()
+                checkModuleLoad()
+            } catch (t: Throwable) {
+                DiagLog.error("install", tr("Write error"), t)
+                _state.update {
+                    it.copy(
+                        install = it.install?.copy(running = false, phase = tr("Failed: {0}", t.message), result = null),
+                        message = tr("Failed: {0}: {1}", t.javaClass.simpleName, t.message),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun updateInstall(phase: String, fraction: Float, running: Boolean = true) {
+        _state.update { state ->
+            state.install?.let { state.copy(install = it.copy(phase = phase, fraction = fraction, running = running)) } ?: state
+        }
+    }
+
+    fun dismissInstall() {
+        if (_state.value.install?.running == true) return
+        _state.update { it.copy(install = null) }
+    }
+
+    // ---------------------------------------------------------------- Backup centre
+
+    fun loadBackups() {
+        if (_state.value.backupsLoading) return
+        viewModelScope.launch { refreshBackups() }
+    }
+
+    suspend fun refreshBackups() {
+        if (_state.value.backupsLoading) return
+        _state.update { it.copy(backupsLoading = true) }
+        val scan = BackupStore.scan(
+            targetPath = _state.value.targetPath,
+            savedTarget = _settings.value.savedTarget,
+            rootAvailable = _state.value.root?.granted == true,
+        )
+        _state.update { it.copy(backups = scan, backupsLoading = false) }
+    }
+
+    fun restoreBackup(entry: BackupEntry) {
+        if (_state.value.install?.running == true) return
+        val target = _state.value.targetPath ?: return
+        viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    install = InstallUi(
+                        uid = entry.path,
+                        name = entry.fileName,
+                        phase = tr("Restore from backup"),
+                        fraction = 0.02f,
+                        running = true,
+                    ),
+                )
+            }
+            val result = BackupStore.restore(target, entry) { progress ->
+                updateInstall(progress.phase, 0.05f + progress.fraction * 0.85f)
+            }
+            if (result.success) lastWrittenSha = result.sha256
+            _state.update {
+                it.copy(
+                    install = it.install?.copy(
+                        running = false,
+                        fraction = 1f,
+                        phase = if (result.success) tr("Restore complete") else result.title,
+                        result = result,
+                    ),
+                    message = if (result.success) tr("Restored from backup") else result.title,
+                )
+            }
+            loadCurrentKeybox(target)
+            refreshBackups()
+            checkModuleLoad()
+        }
+    }
+
+    fun deleteBackups(entries: List<BackupEntry>) {
+        if (entries.isEmpty()) return
+        viewModelScope.launch {
+            val (removed, failures) = BackupStore.delete(entries)
+            refreshBackups()
+            _state.update {
+                it.copy(
+                    message = if (failures.isEmpty()) {
+                        tr("Deleted {0} backups", removed)
+                    } else {
+                        tr("Deleted {0}, {1} failed: {2}", removed, failures.size, failures.first())
+                    },
+                )
+            }
+        }
+    }
+
+    fun pruneBackups() {
+        val entries = _state.value.backups?.entries.orEmpty()
+        if (entries.isEmpty()) {
+            _state.update { it.copy(message = tr("No backups to clean up")) }
+            return
+        }
+        val keep = _settings.value.keepBackups
+        viewModelScope.launch {
+            val (removed, kept, failures) = BackupStore.prune(entries, keep)
+            refreshBackups()
+            _state.update {
+                it.copy(
+                    message = if (removed == 0) {
+                        tr("There are no more than {0} backups; cleanup is unnecessary", keep)
+                    } else if (failures.isEmpty()) {
+                        tr("Cleaned up {0}, kept the latest {1}", removed, kept)
+                    } else {
+                        tr("Cleaned up {0}, {1} failed", removed, failures.size)
+                    },
+                )
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- Module load state
+
+    fun checkModuleLoad() {
+        if (_state.value.moduleLoadChecking) return
+        viewModelScope.launch {
+            _state.update { it.copy(moduleLoadChecking = true) }
+            val status = ModuleLoadChecker.check(lastWrittenSha, _state.value.root)
+            _state.update { it.copy(moduleLoad = status, moduleLoadChecking = false) }
+        }
+    }
+
+    // ---------------------------------------------------------------- Key attestation
+
+    /** Called only on cold start or when the user manually taps "Re-check"; switching away to background does not trigger it. */
+    fun runAttestation() {
+        if (_state.value.attestationRunning) return
+        viewModelScope.launch {
+            _state.update { it.copy(attestationRunning = true) }
+            val timeoutMs = _settings.value.attestationTimeoutSec * 1000L
+            val result = AttestationChecker.check(getApplication(), timeoutMs)
+            _state.update { it.copy(attestation = result, attestationRunning = false) }
+            // The first check may have pulled the revocation list along the way; sync the cached metadata.
+            refreshRevocationInfo()
+        }
+    }
+
+    /** Read the locally cached metadata (update time / entry count), without going online. */
+    fun refreshRevocationInfo() {
+        viewModelScope.launch {
+            val snapshot = withContext(Dispatchers.IO) {
+                RevocationStore.load(getApplication())
+            }
+            _state.update {
+                it.copy(
+                    revocationAt = snapshot?.fetchedAt ?: 0L,
+                    revocationCount = snapshot?.count ?: 0,
+                )
+            }
+        }
+    }
+
+    private var revocationJob: kotlinx.coroutines.Job? = null
+
+    /**
+     * Manually fetch the latest revocation list (the "Get latest" action on the settings / attestation page).
+     * Accesses Google servers, which may need a VPN on domestic networks; on failure the existing cache is kept; cancellable.
+     */
+    fun refreshRevocationList() {
+        if (_state.value.revocationUpdating) return
+        revocationJob = viewModelScope.launch {
+            _state.update { it.copy(revocationUpdating = true) }
+            try {
+                val snapshot = withContext(Dispatchers.IO) { RevocationStore.fetch(getApplication()) }
+                _state.update {
+                    it.copy(
+                        revocationAt = snapshot.fetchedAt,
+                        revocationCount = snapshot.count,
+                        message = tr("Revocation list updated: {0} entries", snapshot.count),
+                    )
+                }
+                if (_state.value.attestation != null) {
+                    // The list changed, recompute the conclusion.
+                    runAttestation()
+                }
+            } catch (t: kotlinx.coroutines.CancellationException) {
+                // User cancelled actively: no error, no state change.
+                throw t
+            } catch (t: Throwable) {
+                _state.update {
+                    it.copy(message = tr("Fetch failed: {0} (existing cache kept)", t.message ?: tr("Network unavailable")))
+                }
+            } finally {
+                _state.update { it.copy(revocationUpdating = false) }
+            }
+        }
+    }
+
+    /** Cancel an in-progress revocation-list fetch. */
+    fun cancelRevocationRefresh() {
+        revocationJob?.cancel()
+        revocationJob = null
+        _state.update { it.copy(revocationUpdating = false) }
+    }
+
+    // ---------------------------------------------------------------- dex2oat compile
+
+    fun loadDexoptApps() {
+        if (_state.value.dexopt.loadingApps) return
+        viewModelScope.launch {
+            _state.update { it.copy(dexopt = it.dexopt.copy(loadingApps = true, error = null)) }
+            val apps = withContext(Dispatchers.IO) {
+                runCatching { listDexoptApps(getApplication(), includeSystem = true) }
+            }
+            _state.update { state ->
+                val list = apps.getOrNull().orEmpty()
+                state.copy(
+                    dexopt = state.dexopt.copy(
+                        apps = list,
+                        loadingApps = false,
+                        error = apps.exceptionOrNull()?.let { tr("Failed to read app list: {0}", it.message) },
+                    ),
+                )
+            }
+        }
+    }
+
+    fun setDexoptScope(scope: DexoptScope) {
+        _state.update { it.copy(dexopt = it.dexopt.copy(scope = scope)) }
+        persistDexoptPrefs()
+    }
+
+    fun setDexoptMode(mode: DexoptMode) {
+        _state.update { it.copy(dexopt = it.dexopt.copy(mode = mode)) }
+        persistDexoptPrefs()
+    }
+
+    fun setDexoptThreads(threads: DexoptThreads) {
+        _state.update { it.copy(dexopt = it.dexopt.copy(threads = threads)) }
+        persistDexoptPrefs()
+    }
+
+    private fun persistDexoptPrefs() {
+        val d = _state.value.dexopt
+        DexoptPrefs.save(getApplication(), d.scope, d.mode, d.threads)
+    }
+
+    fun startDexopt() {
+        val ui = _state.value.dexopt
+        if (ui.runtime.running) return
+        if (_state.value.root?.granted != true) {
+            _state.update { it.copy(message = tr("dex2oat requires Root permission")) }
+            return
+        }
+        val packages = ui.scopedApps.map { it.packageName }
+        if (packages.isEmpty()) {
+            _state.update { it.copy(message = tr("No apps to compile")) }
+            return
+        }
+        val labels = ui.scopedApps.associate { it.packageName to it.label }
+        val job = DexoptJob(
+            id = System.currentTimeMillis().toString(),
+            packages = packages,
+            labels = labels,
+            mode = ui.mode.name,
+            threads = ui.threads.value,
+            scope = ui.scope.name,
+        )
+        DexoptService.start(getApplication())
+        DexoptRunner.start(getApplication(), job)
+        _state.update { it.copy(dexopt = it.dexopt.copy(savedJob = job, error = null)) }
+    }
+
+    fun pauseDexopt() {
+        DexoptRunner.cancel(getApplication())
+        _state.update { it.copy(dexopt = it.dexopt.copy(savedJob = DexoptStore.load(getApplication()))) }
+    }
+
+    /**
+     * Accessibility keep-alive auto-enable: enabled manually the first time; afterwards, if the system disables it and Root is available,
+     * it is re-enabled directly by writing to Settings.Secure as Root, so the user does not have to go into settings again.
+     */
+    fun autoEnableAccessibility() {
+        if (_state.value.root?.granted != true) return
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            val component = "${app.packageName}/com.minosuko.kitsunebox.core.KeepAliveService"
+            val current = withContext(Dispatchers.IO) {
+                Settings.Secure.getString(
+                    app.contentResolver,
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                ).orEmpty()
+            }
+            if (current.split(':').any { it.trim() == component }) return@launch
+            val merged = if (current.isBlank()) component else "$current:$component"
+            val result = Shell.su(
+                "settings put secure enabled_accessibility_services '$merged' && " +
+                    "settings put secure accessibility_enabled 1",
+            )
+            if (result.ok) {
+                DiagLog.info("accessibility", tr("Accessibility keep-alive enabled automatically with Root"))
+            } else {
+                DiagLog.warn("accessibility", tr("Failed to enable accessibility automatically: {0}", result.brief()))
+            }
+        }
+    }
+
+    /** Resume the previously interrupted task (runs only the packages not yet finished). */
+    fun resumeDexopt() {
+        val job = DexoptStore.load(getApplication()) ?: return
+        if (job.remaining().isEmpty()) {
+            _state.update { it.copy(message = tr("The previous task is already complete")) }
+            return
+        }
+        if (_state.value.root?.granted != true) {
+            _state.update { it.copy(message = tr("dex2oat requires Root permission")) }
+            return
+        }
+        DexoptService.start(getApplication())
+        DexoptRunner.start(getApplication(), job.copy(status = "running"))
+        _state.update { it.copy(dexopt = it.dexopt.copy(savedJob = job)) }
+    }
+
+    fun clearDexoptJob() {
+        DexoptStore.clear(getApplication())
+        _state.update { it.copy(dexopt = it.dexopt.copy(savedJob = null)) }
+    }
+
+    // ---------------------------------------------------------------- Module download
+
+    /** Resolves the enabled index-source ids: the user's selection, or all sources when nothing was chosen yet. */
+    private fun enabledCatalogSources(): Set<String> {
+        val saved = _settings.value.catalogSources
+        return if (saved.isEmpty()) ModuleCatalogStore.ALL_SOURCE_IDS else saved
+    }
+
+    /** Persists which index sources are enabled (used by the "Index source" subtab). */
+    fun setCatalogSourceEnabled(id: String, enabled: Boolean) {
+        val current = _settings.value.catalogSources
+        val next = if (current.isEmpty()) ModuleCatalogStore.ALL_SOURCE_IDS else current
+        val updated = if (enabled) next + id else next - id
+        val settings = _settings.value.copy(catalogSources = updated)
+        settingsStore.save(settings)
+        _settings.value = settings
+    }
+
+    /** Whether an index source is enabled; a source with an unknown id counts as enabled. */
+    fun isCatalogSourceEnabled(id: String): Boolean {
+        val saved = _settings.value.catalogSources
+        if (saved.isEmpty()) return true
+        return id in saved
+    }
+
+    /** Force a refresh of the index using only the currently enabled sources. */
+    fun refreshCatalogIndex() {
+        loadCatalog(force = true)
+    }
+
+    /**
+     * Runs on every app open: refresh the Module Repo index online — but only when the cached copy
+     * is older than [AUTO_REFRESH_TTL_MS], so a quick app re-open costs zero HTTP requests. Release
+     * lookups stay on their 6-hour cache (`forceReleases = false`); the manual refresh button still
+     * forces both.
+     */
+    fun autoRefreshCatalog() {
+        viewModelScope.launch {
+            val cached = withContext(Dispatchers.IO) { ModuleCatalogStore.loadIndex(getApplication()) }
+            if (!ModuleCatalogStore.isIndexStale(cached, AUTO_REFRESH_TTL_MS)) return@launch
+            loadCatalog(force = true, forceReleases = false)
+        }
+    }
+
+    /** Same TTL-gated refresh for the built-in repo's own index.json. */
+    fun autoRefreshBuiltInIndex() {
+        viewModelScope.launch {
+            val cached = withContext(Dispatchers.IO) { ModuleCatalogStore.loadBuiltInIndex(getApplication()) }
+            if (!ModuleCatalogStore.isIndexStale(cached, AUTO_REFRESH_TTL_MS)) return@launch
+            refreshBuiltInIndex()
+        }
+    }
+
+    /** Fill the built-in repo (the project's own modules/index.json) from its cached GitHub copy or the bundled asset. */
+    fun loadBuiltInIndex() {
+        if (_state.value.builtIn.loadingIndex) return
+        viewModelScope.launch {
+            val local = withContext(Dispatchers.IO) { ModuleCatalogStore.loadBuiltInIndex(getApplication()) }
+            // Seed the built-in repo's release metadata from the local cache so downloads are available
+            // immediately (and offline); refreshBuiltInReleases() updates it online.
+            val cached = withContext(Dispatchers.IO) { ModuleCatalogStore.loadReleases(getApplication()) }
+            _state.update {
+                it.copy(builtIn = it.builtIn.copy(index = local.index, indexAt = local.fetchedAt, releases = cached))
+            }
+            // Now that the module list is in state, resolve the Release assets that power the Download
+            // button (calling it before the index is loaded would find no repos and silently skip).
+            refreshBuiltInReleases()
+        }
+    }
+
+    /** Manually update the built-in repo from the project's modules/index.json on GitHub; never touches the other repos' catalog. */
+    fun refreshBuiltInIndex() {
+        if (_state.value.builtIn.loadingIndex) return
+        viewModelScope.launch {
+            _state.update { it.copy(builtIn = it.builtIn.copy(loadingIndex = true)) }
+            val refreshed = withContext(Dispatchers.IO) {
+                runCatching { ModuleCatalogStore.refreshBuiltInIndex(getApplication()) }
+            }
+            _state.update { state ->
+                val result = refreshed.getOrNull()
+                state.copy(
+                    builtIn = state.builtIn.copy(
+                        index = result?.index ?: state.builtIn.index,
+                        indexAt = result?.fetchedAt ?: state.builtIn.indexAt,
+                        loadingIndex = false,
+                    ),
+                )
+            }
+        }
+    }
+
+    /**
+     * Built-in repo: ensure the GitHub Release metadata for the built-in modules' repos is loaded so the
+     * Download button works. Built-in modules carry no direct zipUrl (they come from the project's
+     * modules/index.json), so their package is the Release asset resolved by repo. Results are stored in
+     * the built-in repo's own state and merged with any previously known releases (never clobbering the
+     * main catalog's data).
+     */
+    fun refreshBuiltInReleases() {
+        val repos = _state.value.builtIn.index.modules
+            .filter { it.zipUrl == null && it.repo.isNotBlank() }
+            .map { it.repo }
+            .distinct()
+        if (repos.isEmpty()) return
+        viewModelScope.launch {
+            val merged = withContext(Dispatchers.IO) {
+                runCatching {
+                    ModuleCatalogStore.refreshReleases(getApplication(), repos, force = false)
+                }
+            }.getOrNull().orEmpty()
+            _state.update { state ->
+                state.copy(
+                    builtIn = state.builtIn.copy(
+                        // Merge so a partial / rate-limited response never drops already-known releases.
+                        releases = state.builtIn.releases + merged,
+                    ),
+                )
+            }
+        }
+    }
+
+    /**
+     * Fill the page from the bundled/cached index; [force] also updates the index online, and
+     * [forceReleases] (default: same as [force]) re-queries every repo's latest release instead of
+     * using the 6-hour cache.
+     */
+    fun loadCatalog(force: Boolean = false, forceReleases: Boolean = force) {
+        if (_state.value.catalog.loadingIndex || _state.value.catalog.loadingReleases) return
+        viewModelScope.launch {
+            val enabled = enabledCatalogSources()
+            val local = withContext(Dispatchers.IO) { ModuleCatalogStore.loadIndex(getApplication()) }
+            _state.update {
+                it.copy(
+                    catalog = it.catalog.copy(
+                        index = local.index,
+                        indexSource = local.source,
+                        indexAt = local.fetchedAt,
+                        // Bundled/cached index is ready immediately, so categories can be entered directly without auto-refreshing online
+                        indexReady = true,
+                    ),
+                )
+            }
+            if (force) {
+                // Only manual refresh updates the index online; on failure silently keep the bundled/cached copy without popping up errors like "failed to connect".
+                _state.update { it.copy(catalog = it.catalog.copy(loadingIndex = true)) }
+                val refreshed = withContext(Dispatchers.IO) {
+                    runCatching { ModuleCatalogStore.refreshIndex(getApplication(), enabled) }
+                }
+                _state.update { state ->
+                    val result = refreshed.getOrNull()
+                    state.copy(
+                        catalog = state.catalog.copy(
+                            index = result?.index ?: state.catalog.index,
+                            indexSource = result?.source ?: state.catalog.indexSource,
+                            indexAt = result?.fetchedAt ?: state.catalog.indexAt,
+                            loadingIndex = false,
+                        ),
+                    )
+                }
+            }
+            fetchCatalogReleases(forceReleases)
+            refreshCatalogFiles()
+        }
+    }
+
+    /** Online module search (magiskmodule.com): queries the directory server-side with the keyword + page. */
+    fun searchOnlineModules(query: String) {
+        val q = query.trim()
+        _state.update {
+            it.copy(
+                catalog = it.catalog.copy(
+                    searchQuery = q,
+                    searching = q.isNotEmpty(),
+                    searchDone = false,
+                    searchResults = emptyList(),
+                    searchPage = 1,
+                    searchHasMore = false,
+                ),
+            )
+        }
+        if (q.isEmpty()) return
+        viewModelScope.launch {
+            val source = ModuleCatalogStore.INDEX_SOURCES
+                .firstOrNull { it.format == com.minosuko.kitsunebox.core.ModuleCatalogStore.SourceFormat.MAGISKMODULE }
+            if (source != null) {
+                val page = try {
+                    withContext(Dispatchers.IO) {
+                        ModuleCatalogStore.searchMagiskModule(source, q, 1)
+                    }
+                } catch (t: Throwable) {
+                    emptyList()
+                }
+                if (page.isNotEmpty()) {
+                    _state.update {
+                        it.copy(
+                            catalog = it.catalog.copy(
+                                searchResults = page,
+                                searching = false,
+                                searchDone = true,
+                                searchPage = 1,
+                                searchHasMore = page.size > 0,
+                            ),
+                        )
+                    }
+                    return@launch
+                }
+            }
+            // Fall back to filtering the local / cached index when the server-side search fails.
+            val needle = q.lowercase()
+            val results = _state.value.catalog.index.modules
+                .filter {
+                    it.name.lowercase().contains(needle) ||
+                        it.id.lowercase().contains(needle) ||
+                        it.category.lowercase().contains(needle) ||
+                        it.description?.lowercase()?.contains(needle) == true
+                }
+                .sortedBy { it.name.lowercase() }
+            _state.update {
+                it.copy(
+                    catalog = it.catalog.copy(
+                        searchResults = results,
+                        searching = false,
+                        searchDone = true,
+                        searchPage = 1,
+                        searchHasMore = false,
+                    ),
+                )
+            }
+        }
+    }
+
+    /** Loads the next server-side search page and appends it to the current results ("Load more"). */
+    fun searchMoreResults() {
+        val state = _state.value
+        val q = state.catalog.searchQuery
+        if (q.isEmpty() || state.catalog.searching) return
+        val nextPage = state.catalog.searchPage + 1
+        _state.update { it.copy(catalog = it.catalog.copy(searching = true)) }
+        viewModelScope.launch {
+            val source = ModuleCatalogStore.INDEX_SOURCES
+                .firstOrNull { it.format == com.minosuko.kitsunebox.core.ModuleCatalogStore.SourceFormat.MAGISKMODULE }
+            val more = try {
+                if (source != null) withContext(Dispatchers.IO) {
+                    ModuleCatalogStore.searchMagiskModule(source, q, nextPage)
+                } else emptyList()
+            } catch (t: Throwable) {
+                emptyList()
+            }
+            // "Stop when there is nothing in the next page": only continue while the newly fetched
+            // page actually brings unseen modules. A server that repeats the same items on pages past
+            // the end (or returns an empty page) would otherwise make auto-load loop forever.
+            val currentIds = state.catalog.searchResults.map { it.id }.toSet()
+            val fresh = more.distinctBy { it.id }.filterNot { currentIds.contains(it.id) }
+            _state.update {
+                it.copy(
+                    catalog = it.catalog.copy(
+                        searchResults = it.catalog.searchResults + fresh,
+                        searching = false,
+                        searchDone = true,
+                        searchPage = nextPage,
+                        searchHasMore = fresh.isNotEmpty(),
+                    ),
+                )
+            }
+        }
+    }
+
+    private suspend fun fetchCatalogReleases(force: Boolean) {
+        // MMRL modules carry their own direct link and version, so no GitHub Release lookup is needed; only old-format modules are queried.
+        val repos = _state.value.catalog.index.modules
+            .filter { it.zipUrl == null && it.repo.isNotBlank() }
+            .map { it.repo }
+        if (repos.isEmpty()) return
+        _state.update {
+            it.copy(
+                catalog = it.catalog.copy(
+                    loadingReleases = true,
+                    releaseChecked = 0,
+                    releaseTotal = repos.size,
+                ),
+            )
+        }
+        val cached = withContext(Dispatchers.IO) { ModuleCatalogStore.loadReleases(getApplication()) }
+        _state.update { it.copy(catalog = it.catalog.copy(releases = cached)) }
+        val result = withContext(Dispatchers.IO) {
+            runCatching {
+                ModuleCatalogStore.refreshReleases(getApplication(), repos, force) { done, total ->
+                    _state.update { state ->
+                        state.copy(
+                            catalog = state.catalog.copy(
+                                releaseChecked = done,
+                                releaseTotal = total,
+                                releases = ModuleCatalogStore.loadReleases(getApplication()),
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+        _state.update { state ->
+            state.copy(
+                catalog = state.catalog.copy(
+                    loadingReleases = false,
+                    releases = result.getOrNull() ?: state.catalog.releases,
+                    // Version lookup failures are silent (keep cache / show "temporarily unavailable"), with no network error copy.
+                ),
+            )
+        }
+    }
+
+    fun refreshCatalogFiles() {
+        viewModelScope.launch {
+            val files = withContext(Dispatchers.IO) { CatalogDownloadStore.list(getApplication()) }
+            _state.update { it.copy(catalog = it.catalog.copy(files = files)) }
+        }
+    }
+
+    /** Download a module / manager installer package into the app private directory; supports cancel and live progress. */
+    fun downloadCatalogModule(module: CatalogModule) {
+        val id = module.id
+        if (_state.value.catalog.downloading.containsKey(id)) return
+        // MMRL modules use the direct link from the index; old-format modules use the GitHub Release asset.
+        val directUrl = module.zipUrl
+        val release = if (directUrl == null) {
+            // Built-in repo modules live in the project's own index; their release metadata is stored in
+            // the built-in repo state, so fall back to it when the merged catalog has no entry.
+            _state.value.catalog.releases[module.repo] ?: _state.value.builtIn.releases[module.repo]
+        } else null
+        val asset = release?.asset
+        if (directUrl == null && asset == null) {
+            // No download URL yet (release metadata still loading or the source has no asset). Tell the
+            // user instead of failing silently, and kick off a metadata refresh so a retry can succeed.
+            _state.update {
+                it.copy(message = tr("Download link is not ready yet. Pull to refresh, then try again."))
+            }
+            if (release == null && module.repo.isNotBlank()) refreshBuiltInReleases()
+            return
+        }
+        val url = directUrl ?: asset!!.url
+        val totalBytes = if (directUrl != null) module.size else asset!!.size
+        val fileName = if (directUrl != null) {
+            CatalogDownloadStore.fileName(id, module.version ?: "", "${module.name}.zip")
+        } else {
+            CatalogDownloadStore.fileName(id, release!!.tag, asset!!.name)
+        }
+        val job = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            _state.update { state ->
+                state.copy(
+                    catalog = state.catalog.copy(
+                        downloading = state.catalog.downloading + (
+                            id to DownloadProgress(fileName, 0, totalBytes, 0f)
+                        ),
+                    ),
+                )
+            }
+            try {
+                // magiskmodule.com links are HTML "download ready" pages, not binary files. Resolve the
+                // real ZIP/APK URL first, otherwise we would save the HTML page as a corrupt ".zip".
+                val resolvedUrl = Http.resolveModuleDownloadUrl(url)
+                val bytes = Http.getBytes(resolvedUrl) { read, total ->
+                    val fraction = if (total > 0) read.toFloat() / total.toFloat() else 0f
+                    _state.update { state ->
+                        val current = state.catalog.downloading[id] ?: return@update state
+                        state.copy(
+                            catalog = state.catalog.copy(
+                                downloading = state.catalog.downloading + (
+                                    id to current.copy(read = read, total = total, fraction = fraction)
+                                ),
+                            ),
+                        )
+                    }
+                }
+                if (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive == false) {
+                    throw DownloadCancelledException()
+                }
+                // Validate before saving: a short/error/plain-HTML response saved as `.zip` is what
+                // makes "downloaded module zip always corrupted". Reject it here and keep the failure
+                // visible instead of writing a broken file that only fails much later at install time.
+                if (!Http.isValidZip(bytes)) {
+                    throw java.io.IOException(tr("The download is not a valid ZIP archive (the server returned an HTML page or an incomplete file). Please try again or use another source."))
+                }
+                if (totalBytes > 0 && bytes.size.toLong() != totalBytes) {
+                    DiagLog.warn(
+                        "catalog",
+                        tr("Download size mismatch for {0}: expected {1} bytes, got {2} bytes", fileName, totalBytes, bytes.size),
+                    )
+                }
+                val saved = CatalogDownloadStore.save(getApplication(), fileName, bytes)
+                // An APK is an app, not a flashable module: hand it straight to the system installer.
+                val isApk = withContext(Dispatchers.IO) { Http.looksLikeApk(saved) }
+                _state.update { state ->
+                    state.copy(
+                        catalog = state.catalog.copy(
+                            downloading = state.catalog.downloading - id,
+                            files = CatalogDownloadStore.list(getApplication()),
+                        ),
+                        message = tr("Downloaded {0}", fileName),
+                    )
+                }
+                if (isApk) installApk(saved.absolutePath)
+            } catch (t: DownloadCancelledException) {
+                _state.update { state ->
+                    state.copy(catalog = state.catalog.copy(downloading = state.catalog.downloading - id))
+                }
+            } catch (t: kotlinx.coroutines.CancellationException) {
+                _state.update { state ->
+                    state.copy(catalog = state.catalog.copy(downloading = state.catalog.downloading - id))
+                }
+            } catch (t: Throwable) {
+                DiagLog.error("catalog", tr("Failed to download {0}", id), t)
+                _state.update { state ->
+                    state.copy(
+                        catalog = state.catalog.copy(downloading = state.catalog.downloading - id),
+                        message = tr("Download failed: {0}: {1}", t.javaClass.simpleName, t.message),
+                    )
+                }
+            } finally {
+                val self = kotlinx.coroutines.currentCoroutineContext().job
+                catalogJobs.remove(id, self)
+            }
+        }
+        catalogJobs[id] = job
+        job.start()
+    }
+
+    fun cancelCatalogDownload(id: String) {
+        val job = catalogJobs.remove(id) ?: return
+        job.cancel()
+        _state.update { state ->
+            state.copy(catalog = state.catalog.copy(downloading = state.catalog.downloading - id))
+        }
+    }
+
+    fun deleteCatalogFile(file: CatalogDownload) {
+        if (CatalogDownloadStore.delete(file.path)) {
+            _state.update { state ->
+                state.copy(
+                    catalog = state.catalog.copy(files = CatalogDownloadStore.list(getApplication())),
+                    message = tr("Deleted {0}", file.name),
+                )
+            }
+        } else {
+            _state.update { it.copy(message = tr("Delete failed: {0}", file.name)) }
+        }
+    }
+
+    fun clearCatalogFiles() {
+        val count = CatalogDownloadStore.clear(getApplication())
+        _state.update { state ->
+            state.copy(
+                catalog = state.catalog.copy(files = CatalogDownloadStore.list(getApplication())),
+                message = tr("Cleared {0} files", count),
+            )
+        }
+    }
+
+    // ---------------------------------------------------------------- Module update check
+
+    /** Lists only the locally downloaded zips: no network, no module scan; refresh when entering the page. */
+    fun refreshDownloadedFiles() {
+        viewModelScope.launch {
+            val files = withContext(Dispatchers.IO) { ModuleDownloadStore.list(getApplication()) }
+            _state.update { state ->
+                state.copy(moduleUpdates = state.moduleUpdates.copy(files = files))
+            }
+        }
+    }
+
+    /**
+     * Resolves a single installed module by id directly from root, independent of whether the Manage
+     * Module tab has ever been visited. Used by the WebUI route: the catalog's "Open Web" entry used to
+     * render a blank page because `manageModules.modules` is only populated by the Manage Module screen.
+     */
+    suspend fun findInstalledModule(id: String): InstalledModule? {
+        val modules = ModuleUpdateChecker.scan(_state.value.root?.granted == true).first
+        return modules.firstOrNull { it.id == id }
+    }
+
+    /**
+     * Reconciles the freshly scanned module ids against the persisted "known" set. A module id that
+     * appears for the first time was just installed and needs a reboot to activate, so we flag it as
+     * awaiting reboot. The very first scan ever (empty known set) establishes the baseline without
+     * flagging anything.
+     */
+    private fun reconcileAwaitingReboot(scanned: List<InstalledModule>): List<InstalledModule> {
+        val settings = _settings.value
+        val scannedIds = scanned.map { it.id }.toSet()
+        val known = settings.knownModuleIds
+        val newlyInstalled = if (known.isEmpty()) emptySet() else scannedIds - known
+        val awaiting = (settings.awaitingRebootIds + newlyInstalled) intersect scannedIds
+        val bootId = currentBootId()
+        if (newlyInstalled.isNotEmpty() || known != scannedIds || settings.awaitingRebootIds != awaiting ||
+            settings.awaitingRebootBootId != bootId
+        ) {
+            updateSettings {
+                it.copy(
+                    knownModuleIds = scannedIds,
+                    awaitingRebootIds = awaiting,
+                    awaitingRebootBootId = bootId,
+                )
+            }
+        }
+        return scanned.map { it.copy(awaitingReboot = it.id in awaiting) }
+    }
+
+    /** Manage Module: scan the installed module list (reads module.prop files under /data/adb/modules as root). */
+    fun refreshInstalledModules() {
+        if (_state.value.manageModules.loading) return
+        viewModelScope.launch {
+            _state.update { it.copy(manageModules = it.manageModules.copy(loading = true, error = null)) }
+            val (modules, scanError) = ModuleUpdateChecker.scan(_state.value.root?.granted == true)
+            val reconciled = if (scanError == null) reconcileAwaitingReboot(modules) else modules
+            _state.update { state ->
+                state.copy(
+                    manageModules = state.manageModules.copy(
+                        modules = reconciled,
+                        loading = false,
+                        error = scanError,
+                    ),
+                )
+            }
+        }
+    }
+
+    /** Marks a module (by id) as installed-but-waiting-for-reboot after a successful flash. */
+    fun markAwaitingReboot(moduleId: String) {
+        if (moduleId.isBlank()) return
+        updateSettings {
+            it.copy(
+                awaitingRebootIds = it.awaitingRebootIds + moduleId,
+                awaitingRebootBootId = currentBootId(),
+            )
+        }
+        refreshInstalledModules()
+    }
+
+    /** Manage Module: enable (remove the `disable` marker) or disable (create it) an installed module. */
+    fun setModuleEnabled(module: InstalledModule, enabled: Boolean) {
+        val dir = module.propPath.substringBeforeLast('/')
+        val disableFile = "$dir/disable"
+        viewModelScope.launch {
+            val script = if (enabled) {
+                "rm -f ${shQuote(disableFile)}"
+            } else {
+                "touch ${shQuote(disableFile)}"
+            }
+            val result = Shell.su(script)
+            val message = when {
+                !result.ok -> tr("Failed to update module state: {0}", result.brief())
+                enabled -> tr("Module enabled")
+                else -> tr("Module disabled")
+            }
+            _state.update { it.copy(message = message) }
+            refreshInstalledModules()
+        }
+    }
+
+    /**
+     * Manage Module: mark a module for removal. Like Magisk / KernelSU / APatch we only create a
+     * `remove` marker now — the module disappears after the next reboot and can still be restored
+     * before then. Nothing is deleted from disk until reboot.
+     */
+    fun removeModule(module: InstalledModule) {
+        val dir = module.propPath.substringBeforeLast('/')
+        viewModelScope.launch {
+            val result = Shell.su("touch ${shQuote("$dir/remove")}")
+            val message = if (result.ok) {
+                tr("Module removal pending — it will be removed after reboot. You can still restore it.")
+            } else {
+                tr("Failed to mark module for removal: {0}", result.brief())
+            }
+            _state.update { it.copy(message = message) }
+            refreshInstalledModules()
+        }
+    }
+
+    /** Manage Module: undo a pending removal by deleting the `remove` marker (before reboot). */
+    fun restoreModule(module: InstalledModule) {
+        val dir = module.propPath.substringBeforeLast('/')
+        viewModelScope.launch {
+            val result = Shell.su("rm -f ${shQuote("$dir/remove")}")
+            val message = if (result.ok) tr("Module restored") else tr("Failed to restore module: {0}", result.brief())
+            _state.update { it.copy(message = message) }
+            refreshInstalledModules()
+        }
+    }
+
+    /**
+     * Manage Module: run a module's `action.sh` / `action.lua` with the standard root environment.
+     * Output is streamed into the same live log the installer uses, so tapping Action opens a log
+     * screen that shows each line as it runs (Magisk / KernelSU style).
+     */
+    fun runModuleAction(module: InstalledModule) {
+        val action = module.actionPath ?: return
+        val dir = module.propPath.substringBeforeLast('/')
+        viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    message = tr("Running action for {0}…", module.name),
+                    installLogActive = true,
+                    installLog = listOf(
+                        com.minosuko.kitsunebox.core.ModuleInstaller.LogLine(tr("Running action for {0}…", module.name)),
+                    ),
+                )
+            }
+            val script =
+                "MODID=${shQuote(module.id)}; MODDIR=${shQuote(dir)}; MODPATH=${shQuote(dir)};" +
+                    "NVBASE=/data/adb; APATCH=false; KSU=false; MAGISK=true;" +
+                    "ASH_STANDALONE=1; export MODID MODDIR MODPATH NVBASE APATCH KSU MAGISK ASH_STANDALONE;" +
+                    "cd ${shQuote(dir)}; sh ${shQuote(action)} 2>&1"
+            val result = Shell.suLive(script, 60_000) { line ->
+                _state.update { it.copy(installLog = it.installLog + com.minosuko.kitsunebox.core.ModuleInstaller.LogLine(line)) }
+            }
+            val message = if (result.ok) {
+                tr("Action completed for {0}", module.name)
+            } else {
+                tr("Action failed for {0}: {1}", module.name, result.brief())
+            }
+            _state.update {
+                it.copy(
+                    message = message,
+                    installLog = it.installLog + com.minosuko.kitsunebox.core.ModuleInstaller.LogLine(message, error = !result.ok),
+                    installLogActive = false,
+                )
+            }
+        }
+    }
+
+    fun loadModuleUpdates() {
+        if (_state.value.moduleUpdates.loading) return
+        viewModelScope.launch { checkModuleUpdates() }
+    }
+
+    private suspend fun checkModuleUpdates() {
+        _state.update {
+            it.copy(moduleUpdates = it.moduleUpdates.copy(loading = true, error = null, checked = 0, total = 0))
+        }
+        val (modules, scanError) = ModuleUpdateChecker.scan(_state.value.root?.granted == true)
+        if (scanError != null) {
+            _state.update {
+                it.copy(
+                    moduleUpdates = it.moduleUpdates.copy(
+                        items = emptyList(), loading = false, error = scanError,
+                        files = ModuleDownloadStore.list(getApplication()),
+                    ),
+                )
+            }
+            return
+        }
+        // Put the scanned module names into the list first: while versions are being compared these labels are blurred library-style,
+        // then all at once they are replaced with the results, so the user sees "each module is being checked".
+        _state.update {
+            it.copy(
+                moduleUpdates = it.moduleUpdates.copy(
+                    items = modules
+                        .sortedWith(
+                            compareByDescending<com.minosuko.kitsunebox.core.InstalledModule> {
+                                if (it.updateJson.isNullOrBlank()) 0 else 1
+                            }.thenBy { it.name.lowercase() },
+                        )
+                        .map { ModuleUpdateItem(it) },
+                    total = modules.size,
+                    checked = 0,
+                ),
+            )
+        }
+        val items = ModuleUpdateChecker.check(modules) { done, total ->
+            _state.update { state ->
+                state.copy(
+                    moduleUpdates = state.moduleUpdates.copy(checked = done, total = total),
+                )
+            }
+        }
+        _state.update {
+            it.copy(
+                moduleUpdates = it.moduleUpdates.copy(
+                    items = items,
+                    loading = false,
+                    checkedAt = System.currentTimeMillis(),
+                    files = ModuleDownloadStore.list(getApplication()),
+                ),
+            )
+        }
+    }
+
+    /** In-flight Jobs stored by module id; the IO thread also reads the cancel collection, so a concurrent container is used. */
+    private val downloadJobs = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
+    private val catalogJobs = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
+
+    /** Download a zip into the app private directory; the UI shows live progress. */
+    fun downloadModuleUpdate(item: ModuleUpdateItem) {
+        val url = item.zipUrl ?: return
+        val id = item.module.id
+        if (_state.value.moduleUpdates.downloading.containsKey(id)) return
+        val fileName = ModuleDownloadStore.safeFileName(id, item.latestVersion)
+        val job = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            _state.update { state ->
+                state.copy(
+                    moduleUpdates = state.moduleUpdates.copy(
+                        downloading = state.moduleUpdates.downloading + (
+                            id to DownloadProgress(fileName, 0, -1, 0f)
+                        ),
+                    ),
+                )
+            }
+            try {
+                // Some updateJson zipUrls also point at HTML download pages; resolve to the real file first.
+                val resolvedUrl = Http.resolveModuleDownloadUrl(url)
+                val bytes = Http.getBytes(resolvedUrl) { read, total ->
+                        val fraction = if (total > 0) read.toFloat() / total.toFloat() else 0f
+                        _state.update { state ->
+                            val current = state.moduleUpdates.downloading[id] ?: return@update state
+                            state.copy(
+                                moduleUpdates = state.moduleUpdates.copy(
+                                    downloading = state.moduleUpdates.downloading + (
+                                        id to current.copy(read = read, total = total, fraction = fraction)
+                                    ),
+                                ),
+                            )
+                        }
+                    }
+                // Check once more between the cancel point and writing to disk, so a half-written file is not left in the directory at the moment of cancel.
+                if (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive == false) {
+                    throw DownloadCancelledException()
+                }
+                if (!Http.isValidZip(bytes)) {
+                    throw java.io.IOException(tr("The download is not a valid ZIP archive (the server returned an HTML page or an incomplete file). Please try again or use another source."))
+                }
+                val saved = ModuleDownloadStore.save(getApplication(), fileName, bytes)
+                _state.update { state ->
+                    state.copy(
+                        moduleUpdates = state.moduleUpdates.copy(
+                            downloading = state.moduleUpdates.downloading - id,
+                            files = ModuleDownloadStore.list(getApplication()),
+                        ),
+                        message = tr("Downloaded {0}", fileName),
+                    )
+                }
+                // Auto-install: an update is downloaded only to be flashed, so flash it right away
+                // and clean the temporary zip afterwards (kept on failure for a manual retry).
+                if (_state.value.root?.granted == true) {
+                    installModuleUpdate(DownloadedModule(saved.name, saved.absolutePath, saved.length(), System.currentTimeMillis()))
+                    withContext(Dispatchers.IO) {
+                        ModuleDownloadStore.delete(saved.absolutePath)
+                    }
+                    _state.update { state ->
+                        state.copy(
+                            moduleUpdates = state.moduleUpdates.copy(
+                                files = ModuleDownloadStore.list(getApplication()),
+                            ),
+                        )
+                    }
+                }
+            } catch (t: DownloadCancelledException) {
+                _state.update { state ->
+                    state.copy(
+                        moduleUpdates = state.moduleUpdates.copy(
+                            downloading = state.moduleUpdates.downloading - id,
+                        ),
+                    )
+                }
+            } catch (t: kotlinx.coroutines.CancellationException) {
+                _state.update { state ->
+                    state.copy(
+                        moduleUpdates = state.moduleUpdates.copy(
+                            downloading = state.moduleUpdates.downloading - id,
+                        ),
+                    )
+                }
+            } catch (t: Throwable) {
+                DiagLog.error("update", tr("Failed to download {0}", id), t)
+                _state.update { state ->
+                    state.copy(
+                        moduleUpdates = state.moduleUpdates.copy(
+                            downloading = state.moduleUpdates.downloading - id,
+                        ),
+                        message = tr("Download failed: {0}: {1}", t.javaClass.simpleName, t.message),
+                    )
+                }
+            } finally {
+                // Remove only itself: if the user cancels and immediately re-downloads, the old coroutine's finally must not delete the new Job.
+                val self = kotlinx.coroutines.currentCoroutineContext().job
+                downloadJobs.remove(id, self)
+            }
+        }
+        // LAZY: put the Job into the table before starting it, so the table state read at any point inside the coroutine is complete.
+        downloadJobs[id] = job
+        job.start()
+    }
+
+    /** User taps "Cancel download": mark the cancellation and cancel the coroutine so getBytes disconnects and writes nothing to disk. */
+    fun cancelModuleDownload(id: String) {
+        if (!downloadJobs.containsKey(id)) return
+        val job = downloadJobs.remove(id)
+        job?.cancel()
+        _state.update { state ->
+            state.copy(
+                moduleUpdates = state.moduleUpdates.copy(
+                    downloading = state.moduleUpdates.downloading - id,
+                ),
+                message = tr("Download cancelled"),
+            )
+        }
+    }
+
+    /** Flash a local module zip (already copied to a writable path) into /data/adb/modules (requires Root). */
+    /**
+     * Installs a downloaded package from the repo cards. APKs are installed as an **app** (silent
+     * root `pm install`) and never open the module install log; only real module zips flash through
+     * the module installer, with [onModuleLog] opening the live log screen.
+     */
+    fun installModuleZip(path: String, onModuleLog: () -> Unit = {}) {
+        if (_state.value.installingModule) return
+        viewModelScope.launch {
+            // A downloaded package may be an Android app (APK) rather than a flashable module zip:
+            // route those to the system package installer instead of the root module installer.
+            val apk = withContext(Dispatchers.IO) { Http.looksLikeApk(java.io.File(path)) }
+            if (apk) {
+                installApk(path)
+                return@launch
+            }
+            onModuleLog()
+            _state.update {
+                it.copy(
+                    installingModule = true,
+                    installLogActive = true,
+                    installLog = listOf(com.minosuko.kitsunebox.core.ModuleInstaller.LogLine(tr("Installing {0}", path.substringAfterLast('/')))),
+                )
+            }
+            val result = runCatching {
+                ModuleInstaller.install(getApplication(), path, _state.value.root?.manager) { line ->
+                    _state.update { it.copy(installLog = it.installLog + line) }
+                }
+            }.getOrElse { t ->
+                ModuleInstaller.Result(false, null, null, false, tr("Install failed: {0}", t.message))
+            }
+            // A freshly flashed module only becomes active after a reboot. Remember its id so the
+            // Manage Module card can show an "Awaiting reboot" status until that reboot happens.
+            if (result.ok) result.moduleId?.let { markAwaitingReboot(it) }
+            _state.update {
+                it.copy(installingModule = false, installLogActive = false, message = result.message)
+            }
+        }
+    }
+
+    /**
+     * Installs a downloaded APK **silently with root**: `pm install -r` through the persistent root
+     * shell, exactly like an `adb install`. No `REQUEST_INSTALL_PACKAGES` permission and no
+     * "install unknown apps" user flow are involved. If root is unavailable or the package manager
+     * rejects the install (e.g. a downgrade, or an OEM installer restriction), it falls back to
+     * opening the system installer UI, which needs no special permission either.
+     */
+    private fun installApk(path: String) {
+        viewModelScope.launch {
+            _state.update { it.copy(message = tr("Installing app {0}…", path.substringAfterLast('/'))) }
+            val result = withContext(Dispatchers.IO) {
+                runCatching { Shell.su("pm install -r ${quotePath(path)}", 180_000L) }
+            }.getOrNull()
+            if (result != null && result.ok && result.out.contains("Success", ignoreCase = true)) {
+                DiagLog.info("catalog", tr("Installed app {0} via root pm install", path.substringAfterLast('/')))
+                _state.update { it.copy(message = tr("App installed: {0}", path.substringAfterLast('/'))) }
+                return@launch
+            }
+            val reason = result?.let { (it.err.ifBlank { it.out }).trim().take(140) }.orEmpty()
+            DiagLog.warn("catalog", tr("Root pm install failed for {0}: {1}", path.substringAfterLast('/'), reason))
+            _state.update {
+                it.copy(message = tr("Root install failed ({0}); opening the system installer", reason.ifBlank { "no root" }))
+            }
+            launchAppInstall(path)
+        }
+    }
+
+    /**
+     * Fallback: sends a downloaded APK to the system package installer through a FileProvider
+     * content URI (the app-private download dir is not directly readable by the installer).
+     * `ACTION_VIEW` with the package-archive MIME type needs no install-package permission.
+     */
+    private fun launchAppInstall(path: String) {
+        val context = getApplication<Application>()
+        runCatching {
+            val file = java.io.File(path)
+            val uri = androidx.core.content.FileProvider.getUriForFile(
+                context,
+                context.packageName + ".fileprovider",
+                file,
+            )
+            val intent = android.content.Intent(android.content.Intent.ACTION_VIEW)
+                .setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        android.content.Intent.FLAG_ACTIVITY_NEW_TASK,
+                )
+            context.startActivity(intent)
+            _state.update { it.copy(message = tr("Installing app {0}", file.name)) }
+        }.onFailure { t ->
+            DiagLog.error("catalog", tr("Cannot install APK {0}", path), t)
+            _state.update { it.copy(message = tr("Cannot install APK: {0}", t.message)) }
+        }
+    }
+
+    /** Flash a downloaded module zip into /data/adb/modules (requires Root). */
+    fun installModuleUpdate(file: DownloadedModule) {
+        val moduleId = file.name.substringBeforeLast('.').replace(Regex("""[^A-Za-z0-9._-]"""), "_")
+        if (_state.value.moduleUpdates.installingId != null) return
+        viewModelScope.launch {
+            // Some releases ship an APK instead of a flashable zip: route those to the app installer.
+            if (withContext(Dispatchers.IO) { Http.looksLikeApk(java.io.File(file.path)) }) {
+                installApk(file.path)
+                return@launch
+            }
+            _state.update { state ->
+                state.copy(
+                    moduleUpdates = state.moduleUpdates.copy(installingId = moduleId),
+                    installLogActive = true,
+                    installLog = listOf(com.minosuko.kitsunebox.core.ModuleInstaller.LogLine(tr("Installing {0}", file.name))),
+                )
+            }
+            val result = runCatching {
+                ModuleInstaller.install(getApplication(), file.path, _state.value.root?.manager) { line ->
+                    _state.update { state -> state.copy(installLog = state.installLog + line) }
+                }
+            }.getOrElse { t ->
+                ModuleInstaller.Result(false, null, null, false, tr("Install failed: {0}", t.message))
+            }
+            // A freshly flashed module only becomes active after a reboot. Remember its id so the
+            // Manage Module card can show an "Awaiting reboot" status until that reboot happens.
+            if (result.ok) result.moduleId?.let { markAwaitingReboot(it) }
+            _state.update { state ->
+                state.copy(
+                    moduleUpdates = state.moduleUpdates.copy(
+                        installingId = null,
+                        installMessage = result.message,
+                    ),
+                    installLogActive = false,
+                )
+            }
+        }
+    }
+
+    /** Clears the live install log (e.g. when the install-log screen is closed or a new install begins). */
+    fun clearInstallLog() {
+        _state.update { it.copy(installLog = emptyList(), installLogActive = false) }
+    }
+
+    /** Reboots the device through the root shell (used from the install log screen). */
+    fun rebootDevice() {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { Shell.su("reboot", 30_000L) } }
+            if (result.getOrNull()?.ok != true) {
+                _state.update { it.copy(message = tr("Reboot failed: {0}", result?.exceptionOrNull()?.message ?: "no root")) }
+            }
+        }
+    }
+
+    /** The install result message is read by ModuleUpdateScreen and then cleared. */
+    fun consumeModuleInstallMessage() {
+        _state.update { state ->
+            state.copy(moduleUpdates = state.moduleUpdates.copy(installMessage = null))
+        }
+    }
+
+    fun deleteDownloaded(file: DownloadedModule) {
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) { ModuleDownloadStore.delete(file.path) }
+            _state.update { state ->
+                state.copy(
+                    moduleUpdates = state.moduleUpdates.copy(
+                        files = ModuleDownloadStore.list(getApplication()),
+                    ),
+                    message = if (ok) tr("Deleted {0}", file.name) else tr("Delete failed"),
+                )
+            }
+        }
+    }
+
+    fun clearDownloaded() {
+        viewModelScope.launch {
+            val count = withContext(Dispatchers.IO) { ModuleDownloadStore.clear(getApplication()) }
+            _state.update { state ->
+                state.copy(
+                    moduleUpdates = state.moduleUpdates.copy(
+                        files = ModuleDownloadStore.list(getApplication()),
+                    ),
+                    message = tr("Cleared {0} temporary files", count),
+                )
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- Settings
+
+    fun setDarkMode(mode: DarkMode) = updateSettings { it.copy(darkMode = mode) }
+    fun setAmoledDark(enabled: Boolean) = updateSettings { it.copy(amoledDark = enabled) }
+
+    /**
+     * Switches the in-app language. Stored labels that were generated with [tr] (root info,
+     * module status, backup scan, attestation result) are refreshed so the whole UI follows.
+     */
+    fun setLanguage(language: AppLanguage) {
+        I18n.setLanguage(getApplication(), language)
+        loadBackups()
+        checkModuleLoad()
+        refreshRevocationInfo()
+        if (_state.value.attestation != null && !_state.value.attestationRunning) {
+            runAttestation()
+        }
+        viewModelScope.launch { refreshAll() }
+    }
+
+    fun setMonet(enabled: Boolean) = updateSettings { it.copy(monet = enabled) }
+
+    fun setKeyColor(color: Long?) = updateSettings { it.copy(keyColor = color) }
+
+    fun setTextScale(scale: Float) = updateSettings { it.copy(textScale = scale.coerceIn(0.7f, 1.5f)) }
+
+    fun setLiquidGlass(enabled: Boolean) = updateSettings { it.copy(liquidGlass = enabled) }
+
+    fun setGlassBlurOnly(enabled: Boolean) = updateSettings { it.copy(glassBlurOnly = enabled) }
+
+    fun setCustomBackground(enabled: Boolean) = updateSettings { it.copy(customBackground = enabled) }
+
+    fun setBackgroundGradient(enabled: Boolean) = updateSettings { it.copy(backgroundGradient = enabled) }
+
+    /** Discards a picked background image and returns to the bundled stock one (Kitsune.jpg). */
+    fun useStockBackground() {
+        runCatching {
+            java.io.File(getApplication<Application>().filesDir, BACKGROUND_FILE).delete()
+        }
+        updateSettings { it.copy(backgroundPath = null) }
+    }
+
+    /**
+     * Copies the picked image into app storage (so it survives without the picker's permission) and
+     * makes it the custom background.
+     */
+    fun importCustomBackground(context: Context, uri: Uri) {
+        viewModelScope.launch {
+            val target = java.io.File(getApplication<Application>().filesDir, BACKGROUND_FILE)
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        target.outputStream().use { output -> input.copyTo(output) }
+                    } != null
+                }.getOrDefault(false)
+            }
+            if (ok) {
+                updateSettings { it.copy(backgroundPath = target.absolutePath) }
+            } else {
+                _state.update { it.copy(message = tr("Cannot read the selected image")) }
+            }
+        }
+    }
+
+    fun setPredictiveBack(enabled: Boolean) = updateSettings { it.copy(predictiveBack = enabled) }
+
+    fun setAutoCheckRoot(enabled: Boolean) = updateSettings { it.copy(autoCheckRoot = enabled) }
+
+    fun setShowGreenBadge(enabled: Boolean) = updateSettings { it.copy(showGreenBadge = enabled) }
+
+    fun setKeepBackups(count: Int) = updateSettings { it.copy(keepBackups = count.coerceIn(1, 50)) }
+
+    fun setRequireCredential(enabled: Boolean) = updateSettings { it.copy(requireCredential = enabled) }
+
+    fun setAttestationShowDetails(enabled: Boolean) =
+        updateSettings { it.copy(attestationShowDetails = enabled) }
+
+    fun setAttestationTimeout(seconds: Int) =
+        updateSettings { it.copy(attestationTimeoutSec = seconds.coerceIn(5, 30)) }
+
+    fun setShowArchivedDefault(enabled: Boolean) {
+        updateSettings { it.copy(showArchivedByDefault = enabled) }
+        _state.update { it.copy(showArchived = enabled) }
+    }
+
+    private fun updateSettings(transform: (AppSettings) -> AppSettings) {
+        val next = transform(_settings.value)
+        _settings.value = next
+        settingsStore.save(next)
+    }
+
+    fun toggleArchived() {
+        _state.update { it.copy(showArchived = !it.showArchived) }
+    }
+
+    fun consumeMessage() {
+        _state.update { it.copy(message = null) }
+    }
+
+    fun clearLog() = DiagLog.clear()
+
+    private companion object {
+        const val MAX_IMPORT_BYTES = 5 * 1024 * 1024
+
+        /** File name (inside filesDir) of the user-picked background image. */
+        const val BACKGROUND_FILE = "background-custom"
+
+        /** Minimum age of a cached repo index before an app open refreshes it online. */
+        const val AUTO_REFRESH_TTL_MS = 6 * 60 * 60 * 1000L
+    }
+}
+
+/** Quotes a path for the `su -c` shell. */
+internal fun quotePath(path: String): String = "'" + path.replace("'", "'\\''") + "'"

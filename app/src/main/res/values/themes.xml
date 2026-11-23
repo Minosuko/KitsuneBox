@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.KitsuneBox" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+
+    <!--
+        Module WebUI host (WebUiActivity) switches between the two at runtime so the activity theme
+        matches the app's dark mode. WebView derives the page's `prefers-color-scheme` from the
+        theme's `isLightTheme` attribute — the light parent reports light, the dark one reports dark
+        (developer.android.com/develop/ui/views/layout/webapps/dark-theme).
+    -->
+    <style name="Theme.KitsuneBox.Dark" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+</resources>
