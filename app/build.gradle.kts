@@ -1,4 +1,4 @@
-import java.util.Properties
+﻿import java.util.Properties
 
 plugins {
     id("com.android.application")
@@ -22,8 +22,8 @@ android {
         applicationId = "com.minosuko.kitsunebox"
         minSdk = 29
         targetSdk = 36
-        versionCode = 7
-        versionName = "3.0.0"
+        versionCode = 8
+        versionName = "3.0.1"
     }
 
     signingConfigs {

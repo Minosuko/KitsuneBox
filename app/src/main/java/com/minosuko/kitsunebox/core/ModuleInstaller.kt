@@ -1,5 +1,6 @@
 ﻿package com.minosuko.kitsunebox.core
 
+import com.minosuko.kitsunebox.data.Http
 import com.minosuko.kitsunebox.i18n.tr
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -51,38 +52,36 @@ object ModuleInstaller {
 
         onLog(LogLine("-- Preparing module archive"))
 
-        // Read the archive bytes once, then validate BEFORE staging. A truncated/corrupt zip would
-        // otherwise reach apd / ksud and fail with the cryptic "Could not find EOCD" ("E0CD").
-        val bytes = try {
-            zip.readBytes()
-        } catch (t: Throwable) {
-            return@withContext Result(false, null, null, false, tr("Unable to read the module archive: {0}", t.message.orEmpty()))
-        }
-        if (!isZip(bytes)) {
+        // Validate BEFORE staging. A truncated/corrupt zip would otherwise reach apd / ksud and fail
+        // with the cryptic "Could not find EOCD" ("E0CD"). Checked on the file itself (header + EOCD
+        // scan) so a large module zip is never loaded into memory.
+        if (!Http.isValidZipFile(zip)) {
             return@withContext Result(
                 false, null, null, false,
                 tr("Invalid module zip: the archive is corrupt or incomplete"),
                 tr("The file is not a valid ZIP archive (its end-of-central-directory record is missing). Re-download the module and try again."),
             )
         }
-        onLog(LogLine("-- Archive OK (${bytes.size} bytes)"))
+        val zipSize = zip.length()
+        onLog(LogLine("-- Archive OK ($zipSize bytes)"))
 
-        // Stage the archive on a root-writable path so su can read it directly. Transfer via base64 so
-        // no bytes are mangled by a root shell's PTY (plain `cat` over stdin can corrupt a binary zip).
+        // Stage the archive on a root-writable path so su can read it directly. The transfer streams
+        // the file through a chunked base64 encoder (flat memory: nothing is held in the heap), so
+        // no bytes are mangled by a root shell's PTY either.
         val staged = "/data/local/tmp/${System.currentTimeMillis()}.zip"
-        val timeout = (20_000L + bytes.size / 20_000L).coerceAtLeast(20_000L).coerceAtMost(180_000L)
-        val push = Shell.suWriteBase64(staged, bytes, timeout)
+        val timeout = (20_000L + zipSize / 20_000L).coerceAtLeast(20_000L).coerceAtMost(300_000L)
+        val push = Shell.suWriteFileBase64(zip, staged, timeout)
         if (!push.ok) {
             return@withContext Result(false, null, null, false, tr("Unable to write to the temporary directory"), push.brief())
         }
-        onLog(LogLine("-- Copied ${bytes.size} bytes to $staged"))
+        onLog(LogLine("-- Copied $zipSize bytes to $staged"))
 
         // Verify the archive survived the transfer intact. base64 is lossless and we compare the exact
         // on-device size, so a match proves the bytes are identical to the source we already validated.
         // A deeper unzip test is run only when unzip is available (best-effort: some su PATHs lack it).
         val stagedCheck = Shell.su("stat -c %s ${shQuote(staged)} 2>/dev/null")
         val stagedSize = stagedCheck.out.trim().toLongOrNull()
-        val sizeOk = stagedCheck.ok && stagedSize == bytes.size.toLong()
+        val sizeOk = stagedCheck.ok && stagedSize == zipSize
         val unzipOk = if (sizeOk && Shell.su("command -v unzip >/dev/null 2>&1").ok) {
             Shell.su("unzip -tqq ${shQuote(staged)} 2>/dev/null").ok
         } else {
@@ -93,7 +92,7 @@ object ModuleInstaller {
             return@withContext Result(
                 false, null, null, false,
                 tr("Invalid module zip: the copied archive is corrupt"),
-                tr("Local size {0} bytes, device size {1} bytes", bytes.size, stagedSize ?: -1),
+                tr("Local size {0} bytes, device size {1} bytes", zipSize, stagedSize ?: -1),
             )
         }
 

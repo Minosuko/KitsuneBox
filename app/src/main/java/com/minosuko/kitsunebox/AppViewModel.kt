@@ -1679,17 +1679,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 // Auto-install: an update is downloaded only to be flashed, so flash it right away
                 // and clean the temporary zip afterwards (kept on failure for a manual retry).
                 if (_state.value.root?.granted == true) {
+                    // Auto-install: flash right away. The temporary zip is cleaned by
+                    // installModuleUpdate after a successful flash (deleting it here would race
+                    // with the installer still staging the file).
                     installModuleUpdate(DownloadedModule(saved.name, saved.absolutePath, saved.length(), System.currentTimeMillis()))
-                    withContext(Dispatchers.IO) {
-                        ModuleDownloadStore.delete(saved.absolutePath)
-                    }
-                    _state.update { state ->
-                        state.copy(
-                            moduleUpdates = state.moduleUpdates.copy(
-                                files = ModuleDownloadStore.list(getApplication()),
-                            ),
-                        )
-                    }
                 }
             } catch (t: DownloadCancelledException) {
                 _state.update { state ->
@@ -1865,6 +1858,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             // A freshly flashed module only becomes active after a reboot. Remember its id so the
             // Manage Module card can show an "Awaiting reboot" status until that reboot happens.
             if (result.ok) result.moduleId?.let { markAwaitingReboot(it) }
+            // Cleanup: the update was flashed, the temporary zip is no longer needed. Kept on
+            // failure so the user can retry from the Downloads screen.
+            if (result.ok) {
+                withContext(Dispatchers.IO) { ModuleDownloadStore.delete(file.path) }
+                _state.update { state ->
+                    state.copy(
+                        moduleUpdates = state.moduleUpdates.copy(
+                            files = ModuleDownloadStore.list(getApplication()),
+                        ),
+                    )
+                }
+            }
             _state.update { state ->
                 state.copy(
                     moduleUpdates = state.moduleUpdates.copy(

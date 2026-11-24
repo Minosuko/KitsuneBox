@@ -21,6 +21,34 @@ object Http {
     suspend fun getText(url: String): String = String(getBytes(url), Charsets.UTF_8)
 
     /**
+     * File-based variant of [isValidZip] for archives that live on disk: reads only the 4-byte
+     * header and scans the last 64 KiB for the EOCD record, so a large module zip is validated
+     * without loading it into memory.
+     */
+    fun isValidZipFile(file: java.io.File): Boolean = runCatching {
+        if (file.length() < 22) return@runCatching false
+        java.io.RandomAccessFile(file, "r").use { raf ->
+            val head = ByteArray(4)
+            raf.seek(0)
+            raf.readFully(head)
+            val localHeader = head[0] == 0x50.toByte() && head[1] == 0x4b.toByte() &&
+                head[2] == 0x03.toByte() && head[3] == 0x04.toByte()
+            if (localHeader) return@runCatching true
+            // Self-extracting archives: look for the EOCD record in the last 64 KiB.
+            val scanStart = maxOf(0L, file.length() - 65_557L)
+            val tail = ByteArray((file.length() - scanStart).toInt())
+            raf.seek(scanStart)
+            raf.readFully(tail)
+            for (i in tail.size - 22 downTo 0) {
+                if (tail[i] == 0x50.toByte() && tail[i + 1] == 0x4b.toByte() &&
+                    tail[i + 2] == 0x05.toByte() && tail[i + 3] == 0x06.toByte()
+                ) return@runCatching true
+            }
+            false
+        }
+    }.getOrDefault(false)
+
+    /**
      * Classifies a downloaded package: an installable Android **app (APK)** rather than a flashable
      * module zip. Both are ZIP archives, so the decision is made on their contents — an APK always
      * carries `AndroidManifest.xml` (+ `classes.dex` / `resources.arsc`) while a Magisk/KernelSU

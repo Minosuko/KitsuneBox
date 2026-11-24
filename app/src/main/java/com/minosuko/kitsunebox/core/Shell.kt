@@ -3,6 +3,7 @@ package com.minosuko.kitsunebox.core
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.InputStream
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -234,6 +235,81 @@ object Shell {
         }
 
         fun text(): String = synchronized(buffer) { buffer.toString("UTF-8") }
+    }
+
+    /**
+     * Streams [source] to [path] as root using a **chunked** base64 stream. The whole-payload
+     * variant ([suWriteBase64]) encodes the entire byte array into a single String, which for a
+     * large module zip allocates ~2.7x its size and crashes with OutOfMemoryError. Here each chunk
+     * is encoded and written as it is read from the file, so memory stays flat regardless of size.
+     *
+     * Chunks are a multiple of 3 raw bytes, so their base64 has no `=` padding and the device-side
+     * `base64 -d` accepts the concatenation as one continuous stream. Reports the on-device size
+     * afterwards so callers can verify the transfer.
+     */
+    suspend fun suWriteFileBase64(
+        source: File,
+        path: String,
+        timeoutMs: Long = DEFAULT_TIMEOUT_MS,
+    ): ShellResult = withContext(Dispatchers.IO) {
+        val quoted = shQuote(path)
+        var written = -1L
+        val result = try {
+            val process = ProcessBuilder(
+                "su", "-c",
+                "base64 -d > $quoted && stat -c %s $quoted",
+            ).start()
+            val errStream = Drainer(process.errorStream)
+            errStream.start()
+            val outStream = Drainer(process.inputStream)
+            outStream.start()
+            // 3 x 349,525 = 1,048,575 raw bytes per chunk: the encoded form has no padding, so
+            // concatenated chunks decode as one continuous base64 stream.
+            val chunk = ByteArray(3 * 349_525)
+            source.inputStream().buffered().use { input ->
+                process.outputStream.use { out ->
+                    while (true) {
+                        var read = 0
+                        while (read < chunk.size) {
+                            val n = input.read(chunk, read, chunk.size - read)
+                            if (n < 0) break
+                            read += n
+                        }
+                        if (read <= 0) break
+                        val encoded = android.util.Base64.encodeToString(chunk, 0, read, android.util.Base64.NO_WRAP)
+                        out.write(encoded.toByteArray(Charsets.US_ASCII))
+                        out.flush()
+                    }
+                }
+            }
+            val finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
+            if (!finished) {
+                process.destroy()
+                process.destroyForcibly()
+            }
+            outStream.join(2_000)
+            errStream.join(2_000)
+            written = outStream.text().trim().toLongOrNull() ?: -1L
+            ShellResult(
+                code = if (finished) process.exitValue() else -1,
+                out = written.toString(),
+                err = errStream.text(),
+                timedOut = !finished,
+            )
+        } catch (t: Throwable) {
+            ShellResult(code = -2, out = "", err = "${t.javaClass.simpleName}: ${t.message}")
+        }
+        DiagLog.info(
+            "shell",
+            "write64 ${source.length()}B -> $path (device=$written) ${result.brief()}",
+        )
+        // A mismatch means the zip on the device is truncated/corrupt: report failure so we never
+        // hand a bad archive to apd / ksud / magisk.
+        if (result.ok && written != source.length()) {
+            result.copy(code = -3, err = "size mismatch: device=$written expected=${source.length()}")
+        } else {
+            result
+        }
     }
 
     /**
