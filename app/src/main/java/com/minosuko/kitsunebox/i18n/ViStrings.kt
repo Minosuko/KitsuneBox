@@ -1016,5 +1016,18 @@ internal object ViStrings {
         "TS={0} OMK={1} OMKRunning={2} Directory={3} Candidates={4} Default={5}" to "TS={0} OMK={1} OMKRunning={2} Thư mục={3} Ứng viên={4} Mặc định={5}",
         "Use the bundled Kitsune.jpg again" to "Dùng lại Kitsune.jpg có sẵn",
         "Verification failed: {0}" to "Xác minh thất bại: {0}",
+        "App update" to "Cập nhật ứng dụng",
+        "App update check failed: {0}" to "Kiểm tra cập nhật ứng dụng thất bại: {0}",
+        "App update check: running {0}, latest {1}, update {2}" to "Kiểm tra cập nhật: đang chạy {0}, mới nhất {1}, có cập nhật: {2}",
+        "App update download failed: {0}" to "Tải bản cập nhật ứng dụng thất bại: {0}",
+        "App update downloaded: {0} ({1}B)" to "Đã tải bản cập nhật ứng dụng: {0} ({1}B)",
+        "Download and install v{0}" to "Tải xuống và cài đặt v{0}",
+        "Downloading update… {0}%" to "Đang tải bản cập nhật… {0}%",
+        "New version available: v{0}" to "Có phiên bản mới: v{0}",
+        "The downloaded file is not a valid APK" to "Tệp đã tải xuống không phải APK hợp lệ",
+        "The latest release is read from the project's GitHub page; installs use root like an adb install." to "Phiên bản mới nhất được đọc từ trang GitHub của dự án; cài đặt qua root giống như adb install.",
+        "Update check failed" to "Kiểm tra cập nhật thất bại",
+        "Update check failed: {0}" to "Kiểm tra cập nhật thất bại: {0}",
+        "Update download failed: {0}" to "Tải bản cập nhật thất bại: {0}",
     )
 }

@@ -1016,5 +1016,18 @@ internal object EsStrings {
         "TS={0} OMK={1} OMKRunning={2} Directory={3} Candidates={4} Default={5}" to "TS={0} OMK={1} OMKRunning={2} Directorio={3} Candidatos={4} Predeterminado={5}",
         "Use the bundled Kitsune.jpg again" to "Volver a usar el Kitsune.jpg incluido",
         "Verification failed: {0}" to "Verificación fallida: {0}",
+        "App update" to "Actualización de la aplicación",
+        "App update check failed: {0}" to "Fallo al comprobar la actualización: {0}",
+        "App update check: running {0}, latest {1}, update {2}" to "Comprobación de actualización: en ejecución {0}, más reciente {1}, actualización {2}",
+        "App update download failed: {0}" to "Fallo al descargar la actualización: {0}",
+        "App update downloaded: {0} ({1}B)" to "Actualización descargada: {0} ({1}B)",
+        "Download and install v{0}" to "Descargar e instalar v{0}",
+        "Downloading update… {0}%" to "Descargando actualización… {0}%",
+        "New version available: v{0}" to "Nueva versión disponible: v{0}",
+        "The downloaded file is not a valid APK" to "El archivo descargado no es un APK válido",
+        "The latest release is read from the project's GitHub page; installs use root like an adb install." to "La versión más reciente se lee de la página de GitHub del proyecto; la instalación usa root como un adb install.",
+        "Update check failed" to "Fallo en la comprobación de actualizaciones",
+        "Update check failed: {0}" to "Fallo en la comprobación de actualizaciones: {0}",
+        "Update download failed: {0}" to "Fallo al descargar la actualización: {0}",
     )
 }

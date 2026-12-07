@@ -54,7 +54,9 @@ fun ModuleScreen(
     val candidates = state.scan?.candidates.orEmpty()
     val backupCount = state.backups?.entries?.size
 
-    val glassColors = glassListColors()
+    // Low-alpha transparent cards: this tab's groups let the wallpaper / page background read
+    // through much more strongly than the standard fill.
+    val glassColors = glassListColorsLowAlpha()
 MochiLazyCompactTitleScaffold(
         // Title follows the recognized backend so an OMK-only install is not mislabeled.
         title = when {
@@ -97,7 +99,7 @@ MochiLazyCompactTitleScaffold(
                 }
             }
             row(key = "rescan") {
-                MochiListButton(tr("Rescan module"), onClick = { viewModel.rescan() }, colors = glassListColors())
+                MochiListButton(tr("Rescan module"), onClick = { viewModel.rescan() }, colors = glassColors)
             }
         }
 

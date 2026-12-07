@@ -22,7 +22,11 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
+import com.minosuko.kitsunebox.AppState
+import com.minosuko.kitsunebox.AppViewModel
 import com.minosuko.kitsunebox.BuildConfig
+import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.icons.MochiIonicon
 import ui.feice.mochi.list.MochiListCard
@@ -35,7 +39,11 @@ import ui.feice.mochi.theme.MochiTheme
 import ui.feice.mochi.basic.Text
 
 @Composable
-fun AboutScreen(navigationIcon: @Composable () -> Unit) {
+fun AboutScreen(
+    state: AppState,
+    viewModel: AppViewModel,
+    navigationIcon: @Composable () -> Unit,
+) {
     val context = LocalContext.current
     // Use the system app icon so it matches the desktop logo exactly (adaptive icons are rendered by the system).
     // PackageManager icon reads can block, so run them on the IO thread to avoid stalling the main thread when entering the About page.
@@ -109,6 +117,61 @@ fun AboutScreen(navigationIcon: @Composable () -> Unit) {
                     leading = { MochiIonicon("logo-github") },
                     onClick = { open("https://github.com/Minosuko/KitsuneBox") },
                 )
+            }
+        }
+
+        // In-app update: checks this project's GitHub releases; downloading installs the APK
+        // through the shared root pm install path (system installer as fallback).
+        mochiListSection(
+            colors = glassColors,
+            key = "update",
+            header = tr("App update"),
+            footer = tr("The latest release is read from the project's GitHub page; installs use root like an adb install."),
+        ) {
+            val update = state.appUpdate
+            row(key = "status") {
+                MochiListRow(
+                    title = when {
+                        update.downloading -> tr("Downloading update… {0}%", (update.progress * 100).toInt())
+                        update.available -> tr("New version available: v{0}", update.latestVersion ?: "?")
+                        update.checking -> tr("Checking for updates…")
+                        update.checkingError != null -> tr("Update check failed")
+                        else -> tr("Up to date")
+                    },
+                    subtitle = when {
+                        update.checkingError != null -> update.checkingError
+                        update.available && update.apkSize > 0 -> formatBytes(update.apkSize)
+                        else -> null
+                    },
+                    destructive = update.checkingError != null,
+                )
+            }
+            row(key = "actions") {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 12.dp),
+                ) {
+                    if (update.available && update.apkUrl != null) {
+                        MochiButton(
+                            onClick = { viewModel.downloadAndInstallAppUpdate() },
+                            style = MochiButtonStyle.Filled,
+                            enabled = !update.downloading && !update.checking,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(tr("Download and install v{0}", update.latestVersion ?: ""))
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    MochiButton(
+                        onClick = { viewModel.checkAppUpdate(manual = true) },
+                        style = MochiButtonStyle.Tonal,
+                        enabled = !update.downloading && !update.checking,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(tr("Check for updates"))
+                    }
+                }
             }
         }
 

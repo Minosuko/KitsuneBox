@@ -313,8 +313,9 @@ object ModuleUpdateChecker {
     /**
      * Numeric version comparison returning -1 / 0 / 1. Falls back to string comparison when either
      * side is not fully numeric (pre-release tags etc.); returns null only if both are empty.
+     * Shared with the in-app update check (app version vs. latest release tag).
      */
-    private fun compareVersions(a: String, b: String): Int? {
+    fun compareVersions(a: String, b: String): Int? {
         val partsA = a.split('.', '-', '_').map { it.toIntOrNull() }
         val partsB = b.split('.', '-', '_').map { it.toIntOrNull() }
         if (partsA.any { it == null } || partsB.any { it == null }) {

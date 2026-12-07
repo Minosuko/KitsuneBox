@@ -536,7 +536,7 @@ private fun HomeTab(
                 navigationIcon = back,
                 onClose = { nav.pop() },
             )
-            RouteAbout -> AboutScreen(back)
+            RouteAbout -> AboutScreen(state, viewModel, back)
         }
     }
 }
@@ -907,7 +907,7 @@ private fun SettingsTab(
             )
             RouteTarget -> TargetScreen(state, viewModel, back, showToast)
             RouteLanguage -> LanguageScreen(viewModel, back)
-            RouteAbout -> AboutScreen(back)
+            RouteAbout -> AboutScreen(state, viewModel, back)
         }
         }
     }

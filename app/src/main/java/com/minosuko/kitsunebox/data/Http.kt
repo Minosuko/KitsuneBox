@@ -46,7 +46,11 @@ object Http {
      * `https → http` downgrades across hosts; this manual follower re-runs [checkedUrl] on every
      * hop, so a compromised CDN can never bounce a keybox / module download onto plain HTTP.
      */
-    private fun openChecked(url: String): HttpURLConnection {
+    private fun openChecked(
+        url: String,
+        /** Accept header; set BEFORE the request is sent — headers cannot be changed afterwards. */
+        accept: String = "application/json, application/xml, text/plain, */*",
+    ): HttpURLConnection {
         var current = checkedUrl(url)
         var redirects = 0
         while (true) {
@@ -56,7 +60,7 @@ object Http {
                 readTimeout = 30_000
                 instanceFollowRedirects = false
                 setRequestProperty("User-Agent", USER_AGENT)
-                setRequestProperty("Accept", "application/json, application/xml, text/plain, */*")
+                setRequestProperty("Accept", accept)
             }
             val code = connection.responseCode
             if (code in 300..399 && code != HttpURLConnection.HTTP_NOT_MODIFIED) {
@@ -262,12 +266,12 @@ object Http {
         var completionHandle: kotlinx.coroutines.DisposableHandle? = null
         try {
             // openChecked enforces HTTPS on every redirect hop (no http downgrade across hosts).
-            connection = openChecked(url).apply {
-                // Neutral Accept header: asking for text formats first can make some servers reply with
-                // an HTML page instead of the binary ZIP we are downloading. `*/*` keeps JSON APIs
-                // working (getText uses this too) while letting file hosts serve the real bytes.
-                setRequestProperty("Accept", "*/*")
-            }
+            // The Accept header must be passed IN: by the time openChecked returns, the request
+            // has been sent (redirect probe), and headers are frozen after that.
+            // Neutral Accept: asking for text formats first can make some servers reply with an
+            // HTML page instead of the binary ZIP we are downloading. `*/*` keeps JSON APIs
+            // working (getText uses this too) while letting file hosts serve the real bytes.
+            connection = openChecked(url, accept = "*/*")
             // On cancel, disconnect so the blocking read returns immediately instead of waiting for the timeout.
             completionHandle = currentCoroutineContext().job.invokeOnCompletion { cause ->
                 if (cause != null) runCatching { connection?.disconnect() }

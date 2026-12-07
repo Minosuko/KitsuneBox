@@ -1010,5 +1010,18 @@ internal object ZhCnStrings {
         "TS={0} OMK={1} OMKRunning={2} Directory={3} Candidates={4} Default={5}" to "TS={0} OMK={1} OMKRunning={2} 目录={3} 候选={4} 默认={5}",
         "Use the bundled Kitsune.jpg again" to "重新使用内置的 Kitsune.jpg",
         "Verification failed: {0}" to "校验失败:{0}",
+        "App update" to "应用更新",
+        "App update check failed: {0}" to "应用更新检查失败:{0}",
+        "App update check: running {0}, latest {1}, update {2}" to "应用更新检查:当前 {0},最新 {1},有更新:{2}",
+        "App update download failed: {0}" to "应用更新下载失败:{0}",
+        "App update downloaded: {0} ({1}B)" to "应用更新已下载:{0}({1}B)",
+        "Download and install v{0}" to "下载并安装 v{0}",
+        "Downloading update… {0}%" to "正在下载更新…{0}%",
+        "New version available: v{0}" to "发现新版本:v{0}",
+        "The downloaded file is not a valid APK" to "下载的文件不是有效的 APK",
+        "The latest release is read from the project's GitHub page; installs use root like an adb install." to "最新版本读取自项目的 GitHub 页面;安装方式与 adb install 相同,通过 root 完成。",
+        "Update check failed" to "检查更新失败",
+        "Update check failed: {0}" to "检查更新失败:{0}",
+        "Update download failed: {0}" to "更新下载失败:{0}",
     )
 }

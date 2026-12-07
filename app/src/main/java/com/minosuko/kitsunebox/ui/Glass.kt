@@ -76,6 +76,27 @@ public fun glassListColors(): MochiListColors {
     )
 }
 
+/**
+ * List colors with a deliberately **lower container alpha** for tabs whose cards should read as
+ * clear glass (Manage module tab): the wallpaper / page background shows through much more
+ * strongly than the standard [glassListColors] fill, while text and divider colors stay untouched.
+ * Applied regardless of the Liquid Glass setting so the tab keeps its airy look everywhere.
+ */
+@Composable
+public fun glassListColorsLowAlpha(alpha: Float = 0.30f): MochiListColors {
+    val d = glassListColors()
+    return MochiListColors(
+        container = d.container.copy(alpha = alpha),
+        content = d.content,
+        secondary = d.secondary,
+        divider = d.divider,
+        highlight = d.highlight,
+        accent = d.accent,
+        destructive = d.destructive,
+        chevron = d.chevron,
+    )
+}
+
 /** Lifts a translucent container toward white so it reads as frosted glass over dark wallpapers. */
 private fun Color.liftGlass(): Color = Color(
     red = red + (1f - red) * 0.10f,

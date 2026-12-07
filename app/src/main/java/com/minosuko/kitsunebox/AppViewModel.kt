@@ -60,6 +60,7 @@ import com.minosuko.kitsunebox.data.KeyboxItem
 import com.minosuko.kitsunebox.data.KeyboxRepository
 import com.minosuko.kitsunebox.data.SettingsStore
 import com.minosuko.kitsunebox.data.SourceResult
+import com.minosuko.kitsunebox.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -69,6 +70,7 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import com.minosuko.kitsunebox.i18n.AppLanguage
 import com.minosuko.kitsunebox.i18n.I18n
 import com.minosuko.kitsunebox.i18n.tr
@@ -166,6 +168,21 @@ data class ModuleManagerUi(
     val error: String? = null,
 )
 
+/** In-app update state: the app checks its own GitHub releases and can self-update. */
+data class AppUpdateUi(
+    val checking: Boolean = false,
+    /** True when the latest release versionCode is newer than the running build. */
+    val available: Boolean = false,
+    val latestVersion: String? = null,
+    val releaseUrl: String? = null,
+    val apkUrl: String? = null,
+    val apkSize: Long = 0,
+    val checkingError: String? = null,
+    val downloading: Boolean = false,
+    /** 0f..1f while [downloading]. */
+    val progress: Float = 0f,
+)
+
 data class AppState(
     val rootChecking: Boolean = true,
     val root: RootInfo? = null,
@@ -208,6 +225,8 @@ data class AppState(
     /** The built-in repo (project's own modules/index.json), kept separate from the merged catalog. */
     val builtIn: BuiltInUi = BuiltInUi(),
     val dexopt: DexoptUi = DexoptUi(),
+    /** In-app self-update (checked against this project's GitHub releases). */
+    val appUpdate: AppUpdateUi = AppUpdateUi(),
     /** Live install log (Magisk / KernelSU / APatch style), appended by the module installer. */
     val installLog: List<com.minosuko.kitsunebox.core.ModuleInstaller.LogLine> = emptyList(),
     /** Whether a module install is running (drives the install-log screen's busy state). */
@@ -289,6 +308,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // silent (the cached/bundled copy stays on screen); release lookups keep their own 6 h cache.
         autoRefreshCatalog()
         autoRefreshBuiltInIndex()
+        // In-app update check: silent on failure, result shows on the About screen.
+        checkAppUpdate()
         if (_settings.value.autoCheckRoot) {
             refreshRoot()
             runAttestation()
@@ -1959,6 +1980,122 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }.onFailure { t ->
             DiagLog.error("catalog", tr("Cannot install APK {0}", path), t)
             _state.update { it.copy(message = tr("Cannot install APK: {0}", t.message)) }
+        }
+    }
+
+    // ---------------------------------------------------------------- in-app self-update
+
+    /** This project's releases feed; the app update check reads `releases/latest`. */
+    private val APP_UPDATE_RELEASES_URL =
+        "https://api.github.com/repos/Minosuko/KitsuneBox/releases/latest"
+
+    /**
+     * Checks this project's latest GitHub release and compares it with the running build.
+     * [manual] checks surface failures as a message; automatic checks stay silent (DiagLog only).
+     */
+    fun checkAppUpdate(manual: Boolean = false) {
+        if (_state.value.appUpdate.checking || _state.value.appUpdate.downloading) return
+        viewModelScope.launch {
+            _state.update { it.copy(appUpdate = it.appUpdate.copy(checking = true, checkingError = null)) }
+            try {
+                val json = withContext(Dispatchers.IO) {
+                    JSONObject(Http.getText(APP_UPDATE_RELEASES_URL))
+                }
+                val tag = json.optString("tag_name").trim().removePrefix("v")
+                val assets = json.optJSONArray("assets")
+                var apkUrl: String? = null
+                var apkSize = 0L
+                if (assets != null) {
+                    for (i in 0 until assets.length()) {
+                        val asset = assets.optJSONObject(i) ?: continue
+                        val name = asset.optString("name")
+                        if (name.endsWith(".apk", ignoreCase = true)) {
+                            apkUrl = asset.optString("browser_download_url")
+                            apkSize = asset.optLong("size", 0L)
+                            break
+                        }
+                    }
+                }
+                val cmp = ModuleUpdateChecker.compareVersions(
+                    BuildConfig.VERSION_NAME,
+                    tag.ifBlank { "0" },
+                )
+                val available = cmp != null && cmp < 0 && !apkUrl.isNullOrBlank()
+                _state.update {
+                    it.copy(
+                        appUpdate = it.appUpdate.copy(
+                            checking = false,
+                            available = available,
+                            latestVersion = tag.ifBlank { null },
+                            releaseUrl = json.optString("html_url").ifBlank { null },
+                            apkUrl = apkUrl,
+                            apkSize = apkSize,
+                            checkingError = null,
+                        ),
+                    )
+                }
+                DiagLog.info(
+                    "update",
+                    tr("App update check: running {0}, latest {1}, update {2}", BuildConfig.VERSION_NAME, tag, if (available) "available" else "not needed"),
+                )
+            } catch (t: kotlinx.coroutines.CancellationException) {
+                throw t
+            } catch (t: Throwable) {
+                DiagLog.warn("update", tr("App update check failed: {0}", t.message))
+                _state.update {
+                    it.copy(
+                        appUpdate = it.appUpdate.copy(
+                            checking = false,
+                            checkingError = if (manual) (t.message ?: t.javaClass.simpleName) else null,
+                        ),
+                    )
+                }
+                if (manual) {
+                    _state.update { it.copy(message = tr("Update check failed: {0}", t.message ?: tr("Network unavailable"))) }
+                }
+            }
+        }
+    }
+
+    /**
+     * Downloads the latest release APK and installs it through the shared APK path (silent root
+     * `pm install`, falling back to the system installer). Progress is reported in [AppUpdateUi].
+     */
+    fun downloadAndInstallAppUpdate() {
+        val update = _state.value.appUpdate
+        val url = update.apkUrl ?: return
+        if (update.downloading || update.checking) return
+        viewModelScope.launch {
+            _state.update { it.copy(appUpdate = it.appUpdate.copy(downloading = true, progress = 0f)) }
+            try {
+                val bytes = Http.getBytes(url, maxBytes = MODULE_DOWNLOAD_MAX_BYTES) { read, total ->
+                    val fraction = if (total > 0) (read.toFloat() / total.toFloat()) else 0f
+                    _state.update { it.copy(appUpdate = it.appUpdate.copy(progress = fraction)) }
+                }
+                val apkName = "KitsuneBox-${update.latestVersion ?: BuildConfig.VERSION_NAME}.apk"
+                val file = withContext(Dispatchers.IO) {
+                    val dir = java.io.File(getApplication<Application>().filesDir, "app-updates").apply { mkdirs() }
+                    java.io.File(dir, apkName).apply { writeBytes(bytes) }
+                }
+                if (!withContext(Dispatchers.IO) { Http.looksLikeApk(file) }) {
+                    file.delete()
+                    throw IllegalStateException(tr("The downloaded file is not a valid APK"))
+                }
+                DiagLog.info("update", tr("App update downloaded: {0} ({1}B)", apkName, bytes.size))
+                _state.update { it.copy(appUpdate = it.appUpdate.copy(downloading = false, progress = 1f)) }
+                installApk(file.absolutePath)
+            } catch (t: kotlinx.coroutines.CancellationException) {
+                _state.update { it.copy(appUpdate = it.appUpdate.copy(downloading = false, progress = 0f)) }
+                throw t
+            } catch (t: Throwable) {
+                DiagLog.warn("update", tr("App update download failed: {0}", t.message))
+                _state.update {
+                    it.copy(
+                        appUpdate = it.appUpdate.copy(downloading = false, progress = 0f),
+                        message = tr("Update download failed: {0}", t.message ?: tr("Network unavailable")),
+                    )
+                }
+            }
         }
     }
 
