@@ -52,7 +52,14 @@ object BackupStore {
 
     /** Directories worth scanning: the active target's folder and the user's saved target's folder. */
     fun directories(targetPath: String?, savedTarget: String?): List<String> = buildList {
-        listOfNotNull(targetPath, savedTarget, TrickyStoreScanner.PRIMARY_TARGET)
+        // Cover both the Tricky Store and Oh My Keymint directories: whichever backend wrote the
+        // backups, its folder must be listed or the backups would appear to vanish.
+        listOfNotNull(
+            targetPath,
+            savedTarget,
+            TrickyStoreScanner.TS_TARGET,
+            TrickyStoreScanner.OMK_TARGET,
+        )
             .map { it.substringBeforeLast('/', "") }
             .filter { it.startsWith("/") }
             .distinct()
@@ -77,8 +84,19 @@ object BackupStore {
             appendLine("echo BACKUP_SCAN_END")
         }
 
-        val result = Shell.su(script)
+        val result = Shell.su(script, sensitive = true)
         val warnings = mutableListOf<String>()
+        // Backups over the capture limit cannot be base64-verified — refuse to restore a truncated
+        // keybox: a partial restore is worse than no restore.
+        if (result.truncated) {
+            DiagLog.error("backup", "Backup listing truncated (over 8MB); refusing to restore")
+            return BackupScan(
+                entries = emptyList(),
+                directories = dirs,
+                warnings = listOf(tr("Backup list too large; refusing to restore a truncated keybox")),
+                rootAvailable = true,
+            )
+        }
         if (!result.ok) {
             warnings += tr("Failed to read the backup directory: {0}", result.brief())
             DiagLog.warn("backup", tr("Scan failed: {0}", result.brief()))
@@ -134,7 +152,8 @@ object BackupStore {
      */
     suspend fun restore(target: String, entry: BackupEntry, onProgress: suspend (InstallProgress) -> Unit): InstallResult {
         onProgress(InstallProgress(tr("Read backup file"), 0.02f))
-        val read = Shell.su("cat ${shQuote(entry.path)}")
+        // sensitive: cat returns the whole keybox (secret content); keep it out of the log echo.
+        val read = Shell.su("cat ${shQuote(entry.path)}", sensitive = true)
         if (!read.ok || read.out.isEmpty()) {
             return InstallResult(
                 success = false,
@@ -173,7 +192,7 @@ object BackupStore {
             return 0 to listOf(result.brief())
         }
         val failures = mutableListOf<String>()
-        val check = Shell.su(entries.joinToString("\n") { "[ -f ${shQuote(it.path)} ] && echo \"LEFT|${it.path}\"" })
+        val check = Shell.su(entries.joinToString("\n") { "[ -f ${shQuote(it.path)} ] && printf 'LEFT|%s\n' ${shQuote(it.path)}" })
         check.out.lineSequence().filter { it.startsWith("LEFT|") }.forEach {
             failures += tr("Still exists: {0}", it.removePrefix("LEFT|"))
         }

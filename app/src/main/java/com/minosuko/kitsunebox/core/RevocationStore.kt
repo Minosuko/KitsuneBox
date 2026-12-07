@@ -93,7 +93,22 @@ object RevocationStore {
             val text = try {
                 val code = connection.responseCode
                 if (code !in 200..299) throw IllegalStateException("HTTP $code")
-                connection.inputStream.bufferedReader().use { it.readText() }
+                // Bounded read: the official list is a few hundred KB; a compromised host must not
+                // be able to balloon the app's heap with a multi-GB response.
+                val limit = 16L * 1024 * 1024
+                val out = java.io.ByteArrayOutputStream()
+                connection.inputStream.use { input ->
+                    val buf = ByteArray(16 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > limit) throw IllegalStateException(tr("Response exceeds the size limit; aborting"))
+                        out.write(buf, 0, n)
+                    }
+                }
+                out.toByteArray().toString(Charsets.UTF_8)
             } finally {
                 connection.disconnect()
             }

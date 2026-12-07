@@ -7,10 +7,8 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.math.BigInteger
@@ -154,22 +152,47 @@ object AttestationChecker {
     private var oemKeys: List<ByteArray>? = null
 
     /** Called on cold start or when the user manually taps "Re-check"; returns an error result on timeout instead of spinning forever. */
-    suspend fun check(context: Context, timeoutMs: Long): AttestationResult = coroutineScope {
+    suspend fun check(context: Context, timeoutMs: Long): AttestationResult {
         val started = System.currentTimeMillis()
-        // Revocation-list cache first: if a cache exists (even if stale) it is used directly, so detection is not slowed by networking;
-        // only when it has never been fetched (first install / cleared data) is it fetched online during detection.
-        val snapshot = withContext(Dispatchers.IO) {
-            RevocationStore.load(context) ?: runCatching { RevocationStore.fetch(context) }.getOrNull()
+        // Keystore's generateKeyPair / getCertificateChain are blocking JNI calls: cancelling the
+        // coroutine does not interrupt them, and coroutineScope waits for the cancelled child before
+        // returning — a hung Keystore would hang the whole check. Run the work on a daemon executor
+        // and bound the wait with Future.get(timeout) instead, so the timeout is always honoured.
+        val executor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+            Thread(r, "attestation-check").apply { isDaemon = true }
         }
-        // Keystore is a blocking call; run it on a separate coroutine with a timeout so the UI still gets a result if it hangs.
-        val work = async(Dispatchers.IO) { runCheck(context, snapshot) }
-        val result = withTimeoutOrNull(timeoutMs) { work.await() }
-        result ?: errorResult(
-            tr("Unable to attest"),
-            tr("Key attestation did not return within {0} seconds. The system Keystore may be unresponsive; increase the timeout in Settings and try again.", timeoutMs / 1000),
-        ).also {
-            work.cancel()
-            DiagLog.warn("attest", tr("Check timed out after {0}ms", System.currentTimeMillis() - started))
+        return try {
+            val future = executor.submit<AttestationResult> {
+                // Revocation-list cache first: if a cache exists (even if stale) it is used directly, so detection is not slowed by networking;
+                // only when it has never been fetched (first install / cleared data) is it fetched online during detection.
+                val snapshot = runBlocking {
+                    withContext(Dispatchers.IO) {
+                        RevocationStore.load(context) ?: runCatching { RevocationStore.fetch(context) }.getOrNull()
+                    }
+                }
+                runCheck(context, snapshot)
+            }
+            val result = runCatching {
+                future.get(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+            }.getOrElse { cause ->
+                future.cancel(true)
+                DiagLog.warn(
+                    "attest",
+                    tr("Check failed after {0}ms: {1}", System.currentTimeMillis() - started, cause.javaClass.simpleName),
+                )
+                errorResult(
+                    tr("Unable to attest"),
+                    tr("Key attestation did not return within {0} seconds. The system Keystore may be unresponsive; increase the timeout in Settings and try again.", timeoutMs / 1000),
+                )
+            }
+            result ?: errorResult(
+                tr("Unable to attest"),
+                tr("Key attestation did not return within {0} seconds. The system Keystore may be unresponsive; increase the timeout in Settings and try again.", timeoutMs / 1000),
+            ).also {
+                DiagLog.warn("attest", tr("Check timed out after {0}ms", System.currentTimeMillis() - started))
+            }
+        } finally {
+            executor.shutdownNow()
         }
     }
 

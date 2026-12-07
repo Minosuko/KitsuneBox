@@ -53,10 +53,20 @@ object KeyboxParser {
         var currentTag: String? = null
         val certificateBuffer = StringBuilder()
         val privateKeyBuffer = StringBuilder()
+        // Per-<Key> pairing state: the private key must match its certificate.
+        var currentPrivateKey: String? = null
+        var currentCertificate: String? = null
+        var pairChecked = 0
+        var pairMismatch = false
 
         try {
             val parser = Xml.newPullParser()
             parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
+            // Refuse DOCTYPE declarations: keybox.xml never has a DTD, and external entity
+            // resolution (XXE) would let a crafted file read local files during parsing.
+            runCatching {
+                parser.setFeature("http://xmlpull.org/v1/doc/features.html#process-docdecl", false)
+            }
             parser.setInput(ByteArrayInputStream(bytes), null)
             var event = parser.eventType
             while (event != XmlPullParser.END_DOCUMENT) {
@@ -69,7 +79,11 @@ object KeyboxParser {
                                 keyboxCount++
                                 if (deviceId == null) deviceId = parser.getAttributeValue(null, "DeviceID")
                             }
-                            "Key" -> if (algorithm == null) algorithm = parser.getAttributeValue(null, "algorithm")
+                            "Key" -> {
+                                if (algorithm == null) algorithm = parser.getAttributeValue(null, "algorithm")
+                                currentPrivateKey = null
+                                currentCertificate = null
+                            }
                             "NumberOfCertificates" -> {
                                 if (declaredCerts == null) {
                                     declaredCerts = parser.nextText().trim().toIntOrNull()
@@ -92,9 +106,30 @@ object KeyboxParser {
                         when (parser.name) {
                             "Certificate" -> {
                                 certificates++
-                                parseCertificate(certificateBuffer.toString())?.let { expiryCandidates += it }
+                                val text = certificateBuffer.toString()
+                                parseCertificate(text)?.let { expiryCandidates += it }
+                                if (currentCertificate == null) currentCertificate = text
                             }
-                            "PrivateKey" -> if (privateKeyBuffer.isNotBlank()) privateKeys++
+                            "PrivateKey" -> {
+                                if (privateKeyBuffer.isNotBlank()) {
+                                    privateKeys++
+                                    currentPrivateKey = privateKeyBuffer.toString()
+                                }
+                            }
+                            "Key" -> {
+                                val key = currentPrivateKey
+                                val cert = currentCertificate
+                                if (key != null && cert != null) {
+                                    // null = not verifiable (unsupported key type), not a mismatch
+                                    when (privateKeyMatchesCertificate(key, cert)) {
+                                        true -> pairChecked++
+                                        false -> pairMismatch = true
+                                        null -> Unit
+                                    }
+                                }
+                                currentPrivateKey = null
+                                currentCertificate = null
+                            }
                         }
                         currentTag = null
                     }
@@ -122,8 +157,14 @@ object KeyboxParser {
             keyboxCount == 0 -> tr("No <Keybox> node")
             privateKeys == 0 -> tr("No usable <PrivateKey>")
             certificates == 0 -> tr("No usable <Certificate>")
+            pairMismatch -> tr("Private key does not match its certificate: Tricky Store would fail to load this keybox")
             else -> null
         }
+
+        if (pairChecked > 0) {
+            DiagLog.info("keybox", tr("Key/certificate pairing verified for {0} pair(s)", pairChecked))
+        }
+
 
         return KeyboxMeta(
             valid = error == null,
@@ -137,6 +178,58 @@ object KeyboxParser {
             size = bytes.size,
             error = error,
         )
+    }
+
+    /**
+     * Signs a probe with the private key and verifies the signature against the certificate's
+     * public key. Avoids key-type heuristics (EC curve APIs differ across API levels); the
+     * signature either verifies or it does not, so no BouncyCastle needed.
+     *
+     * @return true = match, false = mismatch, null = not verifiable (unsupported key type / parse error).
+     */
+    private fun privateKeyMatchesCertificate(privateKeyPem: String, certificatePem: String): Boolean? {
+        val keyDer = pemBody(privateKeyPem, "PRIVATEKEY") ?: return null
+        val certDer = pemBody(certificatePem, "CERTIFICATE") ?: return null
+        val privateKey = runCatching {
+            val spec = java.security.spec.PKCS8EncodedKeySpec(keyDer)
+            runCatching { java.security.KeyFactory.getInstance("EC").generatePrivate(spec) }
+                .recoverCatching { java.security.KeyFactory.getInstance("RSA").generatePrivate(spec) }
+                .getOrNull()
+        }.getOrNull() ?: return null
+
+        val cert = runCatching {
+            CertificateFactory.getInstance("X.509")
+                .generateCertificate(ByteArrayInputStream(certDer)) as X509Certificate
+        }.getOrNull() ?: return null
+
+        val signatureAlgorithm = when (privateKey.algorithm.uppercase(Locale.US)) {
+            "EC", "ECDSA" -> "SHA256withECDSA"
+            "RSA" -> "SHA256withRSA"
+            else -> return null
+        }
+        return runCatching {
+            val probe = "kitsunebox-keybox-pairing-probe".toByteArray()
+            val signer = java.security.Signature.getInstance(signatureAlgorithm)
+            signer.initSign(privateKey)
+            signer.update(probe)
+            val signature = signer.sign()
+            val verifier = java.security.Signature.getInstance(signatureAlgorithm)
+            verifier.initVerify(cert.publicKey)
+            verifier.update(probe)
+            verifier.verify(signature)
+        }.getOrNull()
+    }
+
+    /** Extracts the base64 body from a PEM block (or bare base64); null when too short to be a key/cert. */
+    private fun pemBody(text: String, marker: String): ByteArray? {
+        val compact = text.filterNot { it.isWhitespace() }
+        val body = if (compact.contains("BEGIN$marker")) {
+            compact.substringAfter("BEGIN$marker").substringBefore("END$marker")
+        } else {
+            compact
+        }.filter { it.isLetterOrDigit() || it == '+' || it == '/' || it == '=' }
+        if (body.length < 32) return null
+        return runCatching { android.util.Base64.decode(body, android.util.Base64.DEFAULT) }.getOrNull()
     }
 
     /**

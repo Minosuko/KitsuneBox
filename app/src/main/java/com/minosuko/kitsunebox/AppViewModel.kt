@@ -196,6 +196,11 @@ data class AppState(
     val revocationAt: Long = 0L,
     val revocationCount: Int = 0,
     val revocationUpdating: Boolean = false,
+    /**
+     * True when the cached revocation list is missing or older than 24 hours: the check is
+     * refused (a stale list could pass a revoked keybox) until the user fetches a fresh one.
+     */
+    val revocationBlocked: Boolean = false,
     val moduleUpdates: ModuleUpdateUi = ModuleUpdateUi(),
     val catalog: CatalogUi = CatalogUi(),
     /** Manage Module tab: installed modules + enable/disable/remove. */
@@ -212,6 +217,13 @@ data class AppState(
 }
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
+
+    // Cap for module downloads: large enough for any real module, small enough that a
+    // compromised host cannot balloon the heap.
+    private val MODULE_DOWNLOAD_MAX_BYTES = 256L * 1024 * 1024
+
+    /** Minimum attestation spinner duration; an instant verdict otherwise reads as a glitch. */
+    private val MIN_ATTEST_SPIN_MS = 1_200L
 
     private val settingsStore = SettingsStore(application)
 
@@ -353,7 +365,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun loadCurrentKeybox(path: String) {
-        val result = Shell.su("cat ${quotePath(path)}")
+        // sensitive: cat returns the whole keybox (secret content); keep it out of the log echo.
+        val result = Shell.su("cat ${quotePath(path)}", sensitive = true)
         if (!result.ok) {
             _state.update { it.copy(currentMeta = null, currentError = tr("Read failed: {0}", result.brief())) }
             return
@@ -363,11 +376,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(currentMeta = null, currentError = tr("File is empty or does not exist")) }
             return
         }
-        val meta = KeyboxParser.parse(bytes)
+        // XML parsing (including the key/cert pairing probe) is CPU work; keep it off the main thread.
+        val meta = withContext(Dispatchers.IO) { KeyboxParser.parse(bytes) }
         _state.update { it.copy(currentMeta = meta, currentError = meta.error) }
     }
 
     fun selectTarget(path: String) {
+        // Path allow-list: the written file must be a keybox.xml under /data/adb (or the Oh My
+        // Keymint keystore directory) — never /data/local/tmp, /system, or a path containing "..".
+        val inAllowedRoot = path.startsWith("/data/adb/") || path.startsWith("/data/misc/keystore/omk/")
+        if (!path.startsWith("/") || !path.endsWith("keybox.xml") || path.contains("..") || !inAllowedRoot) {
+            _state.update {
+                it.copy(message = tr("Invalid target: select a keybox.xml under /data/adb/ or /data/misc/keystore/omk/, without '..'"))
+            }
+            return
+        }
         updateSettings { it.copy(savedTarget = path) }
         _state.update { it.copy(targetPath = path) }
         viewModelScope.launch {
@@ -512,7 +535,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         item: KeyboxItem?,
         target: String,
     ): InstallPreview {
-        val meta = KeyboxParser.parse(bytes)
+        val meta = withContext(Dispatchers.IO) { KeyboxParser.parse(bytes) }
         val current = _state.value.currentMeta
         val currentSha = readCurrentSha(target)
         val issues = mutableListOf<String>()
@@ -528,7 +551,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (current != null && current.deviceId != null && meta.deviceId != null &&
             current.deviceId != meta.deviceId
         ) {
-            warnings += tr("DeviceID will change: {0} — {1}.", current.deviceId, meta.deviceId)
+            warnings += tr("DeviceID will change: {0} → {1}.", current.deviceId, meta.deviceId)
         }
         if (current != null && current.sha256.equals(meta.sha256, ignoreCase = true)) {
             warnings += tr("Content is identical to the existing file on the device; replacing it would change nothing.")
@@ -554,7 +577,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun readCurrentSha(path: String): String? {
         if (_state.value.root?.granted != true) return null
-        val result = Shell.su("cat ${quotePath(path)} 2>/dev/null")
+        // sensitive: reads the current keybox (secret content).
+        val result = Shell.su("cat ${quotePath(path)} 2>/dev/null", sensitive = true)
         if (!result.ok || result.out.isEmpty()) return null
         return KeyboxMeta.sha256Hex(result.out.toByteArray(Charsets.UTF_8))
     }
@@ -563,6 +587,63 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         pendingBytes = null
         _state.update { it.copy(preview = null) }
         DiagLog.info("preview", tr("Preview cancelled by the user; nothing was written"))
+    }
+
+    /** `keybox<yyyyMMddHHmm>.xml` stamp for exports into the public Downloads directory. */
+    private val exportStamp = java.text.SimpleDateFormat("yyyyMMddHHmm", java.util.Locale.US)
+
+    /**
+     * Saves the pending keybox into the public `Download` directory as `keybox<stamp>.xml`.
+     *
+     * Keybox material is secret: hand it out only on an explicit user action, never auto-write.
+     * Written through MediaStore with IS_PENDING, so a failed write leaves no orphan file.
+     */
+    fun savePreviewToDownloads() {
+        val bytes = pendingBytes
+        if (bytes == null) {
+            _state.update { it.copy(message = tr("Nothing is pending; open a keybox first")) }
+            return
+        }
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            val fileName = "keybox" + synchronized(exportStamp) { exportStamp.format(java.util.Date()) } + ".xml"
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching {
+                    val resolver = app.contentResolver
+                    val values = android.content.ContentValues().apply {
+                        put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                        put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "text/xml")
+                        put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS)
+                        // Pending until fully written, so a crash cannot leave a half file behind.
+                        put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+                    }
+                    val uri = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                        ?: error("Cannot create an entry in the Download directory")
+                    try {
+                        resolver.openOutputStream(uri)?.use { it.write(bytes) }
+                            ?: error("Cannot open the output stream")
+                        resolver.update(
+                            uri,
+                            android.content.ContentValues().apply { put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0) },
+                            null,
+                            null,
+                        )
+                    } catch (t: Throwable) {
+                        // Delete the pending entry so no orphan file is left in Downloads.
+                        runCatching { resolver.delete(uri, null, null) }
+                        throw t
+                    }
+                    fileName
+                }
+            }
+            outcome.onSuccess { name ->
+                DiagLog.info("preview", tr("Keybox exported to Download/{0} ({1}B)", name, bytes.size))
+                _state.update { it.copy(message = tr("Saved to Download/{0}", name)) }
+            }.onFailure { t ->
+                DiagLog.warn("preview", tr("Export to Download failed: {0}", t.message))
+                _state.update { it.copy(message = tr("Export failed: {0}", t.message ?: tr("Unknown error"))) }
+            }
+        }
     }
 
     /** Stage B: only after user confirmation is anything written to disk; still goes through KeyboxInstaller's backup -> write -> verify -> rollback. */
@@ -737,7 +818,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (_state.value.moduleLoadChecking) return
         viewModelScope.launch {
             _state.update { it.copy(moduleLoadChecking = true) }
-            val status = ModuleLoadChecker.check(lastWrittenSha, _state.value.root)
+            val status = ModuleLoadChecker.check(lastWrittenSha, _state.value.root, _state.value.targetPath)
             _state.update { it.copy(moduleLoad = status, moduleLoadChecking = false) }
         }
     }
@@ -745,15 +826,54 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     // ---------------------------------------------------------------- Key attestation
 
     /** Called only on cold start or when the user manually taps "Re-check"; switching away to background does not trigger it. */
+    /** Minimum duration of the attestation spinner: avoids a jarring flash when the check is instant. */
+    private suspend fun awaitMinSpin(startedAt: Long) {
+        val elapsed = System.currentTimeMillis() - startedAt
+        if (elapsed < MIN_ATTEST_SPIN_MS) kotlinx.coroutines.delay(MIN_ATTEST_SPIN_MS - elapsed)
+    }
+
     fun runAttestation() {
         if (_state.value.attestationRunning) return
         viewModelScope.launch {
+            val started = System.currentTimeMillis()
             _state.update { it.copy(attestationRunning = true) }
+
+            // Gate on revocation-list freshness: with a stale or missing list the verdict could
+            // silently pass a revoked keybox, so refuse to conclude and ask for a fetch instead.
+            val snapshot = withContext(Dispatchers.IO) { RevocationStore.load(getApplication()) }
+            if (snapshot == null || snapshot.isStale()) {
+                awaitMinSpin(started)
+                _state.update {
+                    it.copy(
+                        attestationRunning = false,
+                        attestation = null,
+                        revocationAt = snapshot?.fetchedAt ?: 0L,
+                        revocationCount = snapshot?.count ?: 0,
+                        revocationBlocked = true,
+                        message = if (snapshot == null) {
+                            tr("No revocation list yet; fetch the latest list before checking")
+                        } else {
+                            tr("Revocation list is older than 24 hours; fetch the latest list before checking")
+                        },
+                    )
+                }
+                DiagLog.warn("attest", tr("Revocation list missing or stale; check refused"))
+                return@launch
+            }
+
             val timeoutMs = _settings.value.attestationTimeoutSec * 1000L
             val result = AttestationChecker.check(getApplication(), timeoutMs)
-            _state.update { it.copy(attestation = result, attestationRunning = false) }
-            // The first check may have pulled the revocation list along the way; sync the cached metadata.
-            refreshRevocationInfo()
+            // Keep the spinner visible for at least MIN_ATTEST_SPIN_MS so the state change reads as a real check.
+            awaitMinSpin(started)
+            _state.update {
+                it.copy(
+                    attestation = result,
+                    attestationRunning = false,
+                    revocationBlocked = false,
+                    revocationAt = snapshot.fetchedAt,
+                    revocationCount = snapshot.count,
+                )
+            }
         }
     }
 
@@ -788,13 +908,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         revocationAt = snapshot.fetchedAt,
                         revocationCount = snapshot.count,
+                        revocationBlocked = false,
                         message = tr("Revocation list updated: {0} entries", snapshot.count),
                     )
                 }
-                if (_state.value.attestation != null) {
-                    // The list changed, recompute the conclusion.
-                    runAttestation()
-                }
+                // The list changed (or a stale-block was lifted); recompute the conclusion either way.
+                runAttestation()
             } catch (t: kotlinx.coroutines.CancellationException) {
                 // User cancelled actively: no error, no state change.
                 throw t
@@ -817,13 +936,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---------------------------------------------------------------- dex2oat compile
 
-    fun loadDexoptApps() {
+    /** The app list changes rarely; a 5-minute cache avoids re-listing on every screen visit. */
+    private var dexoptAppsLoadedAt = 0L
+
+    fun loadDexoptApps(force: Boolean = false) {
         if (_state.value.dexopt.loadingApps) return
+        val cached = _state.value.dexopt.apps
+        val fresh = cached.isNotEmpty() &&
+            System.currentTimeMillis() - dexoptAppsLoadedAt < 5 * 60_000L
+        if (!force && fresh) return
         viewModelScope.launch {
             _state.update { it.copy(dexopt = it.dexopt.copy(loadingApps = true, error = null)) }
             val apps = withContext(Dispatchers.IO) {
                 runCatching { listDexoptApps(getApplication(), includeSystem = true) }
             }
+            if (apps.isSuccess) dexoptAppsLoadedAt = System.currentTimeMillis()
             _state.update { state ->
                 val list = apps.getOrNull().orEmpty()
                 state.copy(
@@ -894,6 +1021,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun autoEnableAccessibility() {
         if (_state.value.root?.granted != true) return
+        // Respect the user's choice: when disabled the app never touches the secure settings on its own.
+        if (!_settings.value.autoRestoreAccessibility) return
         viewModelScope.launch {
             val app = getApplication<Application>()
             val component = "${app.packageName}/com.minosuko.kitsunebox.core.KeepAliveService"
@@ -905,8 +1034,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (current.split(':').any { it.trim() == component }) return@launch
             val merged = if (current.isBlank()) component else "$current:$component"
+            // shQuote instead of raw quotes: the merged list can contain characters that would
+            // otherwise break out of the quoting.
             val result = Shell.su(
-                "settings put secure enabled_accessibility_services '$merged' && " +
+                "settings put secure enabled_accessibility_services ${quotePath(merged)} && " +
                     "settings put secure accessibility_enabled 1",
             )
             if (result.ok) {
@@ -1297,7 +1428,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 // magiskmodule.com links are HTML "download ready" pages, not binary files. Resolve the
                 // real ZIP/APK URL first, otherwise we would save the HTML page as a corrupt ".zip".
                 val resolvedUrl = Http.resolveModuleDownloadUrl(url)
-                val bytes = Http.getBytes(resolvedUrl) { read, total ->
+                val bytes = Http.getBytes(resolvedUrl, maxBytes = MODULE_DOWNLOAD_MAX_BYTES) { read, total ->
                     val fraction = if (total > 0) read.toFloat() / total.toFloat() else 0f
                     _state.update { state ->
                         val current = state.catalog.downloading[id] ?: return@update state
@@ -1646,7 +1777,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 // Some updateJson zipUrls also point at HTML download pages; resolve to the real file first.
                 val resolvedUrl = Http.resolveModuleDownloadUrl(url)
-                val bytes = Http.getBytes(resolvedUrl) { read, total ->
+                val bytes = Http.getBytes(resolvedUrl, maxBytes = MODULE_DOWNLOAD_MAX_BYTES) { read, total ->
                         val fraction = if (total > 0) read.toFloat() / total.toFloat() else 0f
                         _state.update { state ->
                             val current = state.moduleUpdates.downloading[id] ?: return@update state
@@ -1785,7 +1916,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      */
     private fun installApk(path: String) {
         viewModelScope.launch {
-            _state.update { it.copy(message = tr("Installing app {0}…", path.substringAfterLast('/'))) }
+            _state.update { it.copy(message = tr("Installing app {0}", path.substringAfterLast('/'))) }
             val result = withContext(Dispatchers.IO) {
                 runCatching { Shell.su("pm install -r ${quotePath(path)}", 180_000L) }
             }.getOrNull()
@@ -2005,6 +2136,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setKeepBackups(count: Int) = updateSettings { it.copy(keepBackups = count.coerceIn(1, 50)) }
 
     fun setRequireCredential(enabled: Boolean) = updateSettings { it.copy(requireCredential = enabled) }
+
+    fun setSecureScreen(enabled: Boolean) = updateSettings { it.copy(secureScreen = enabled) }
+
+    fun setAutoRestoreAccessibility(enabled: Boolean) =
+        updateSettings { it.copy(autoRestoreAccessibility = enabled) }
 
     fun setAttestationShowDetails(enabled: Boolean) =
         updateSettings { it.copy(attestationShowDetails = enabled) }

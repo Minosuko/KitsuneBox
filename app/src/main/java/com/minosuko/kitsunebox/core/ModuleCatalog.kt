@@ -533,9 +533,22 @@ object ModuleCatalogStore {
      * The reason for not using `releases/latest`: on some repos (e.g. forks or projects that ship canary for a long time)
      * `latest` points to a very old version that does not match the actually maintained version line.
      */
+    /**
+     * GitHub's anonymous API quota is 60 requests/hour per IP; when it is exhausted the endpoints
+     * answer 403/429. surfacing that as a dedicated exception lets callers log a clear message
+     * instead of a generic download failure.
+     */
+    class GitHubRateLimitException :
+        Exception("GitHub API rate limit (60 requests/hour) exhausted; try again later")
+
+    private fun isRateLimited(t: Throwable): Boolean =
+        t is Http.HttpException && Regex("""HTTP (403|429)""").containsMatchIn(t.message.orEmpty())
+
     private suspend fun fetchReleaseJson(repo: String): JSONObject {
         val listText = runCatching {
             Http.getText("https://api.github.com/repos/$repo/releases?per_page=20")
+        }.onFailure { t ->
+            if (isRateLimited(t)) throw GitHubRateLimitException()
         }.getOrNull()
         val list = listText?.let { runCatching { JSONArray(it) }.getOrNull() }
         if (list != null && list.length() > 0) {
@@ -637,6 +650,8 @@ data class CatalogDownload(
     val path: String,
     val size: Long,
     val modifiedAt: Long,
+    /** SHA-256 recorded at download time; null for files downloaded by older builds. */
+    val sha256: String? = null,
 )
 
 object CatalogDownloadStore {
@@ -644,14 +659,37 @@ object CatalogDownloadStore {
     private fun dir(context: Context): File =
         File(context.filesDir, "module-downloads").apply { mkdirs() }
 
+    /** Each download keeps a `.sha256` sidecar; hidden from listings, removed with its file. */
+    private fun sidecarOf(file: File): File = File(file.parentFile, "${file.name}.sha256")
+
+    private fun readSidecar(file: File): String? = runCatching {
+        val sidecar = sidecarOf(file)
+        if (!sidecar.isFile) return null
+        sidecar.readText().trim().takeIf { it.length == 64 }
+    }.getOrNull()
+
     fun list(context: Context): List<CatalogDownload> =
         dir(context).listFiles().orEmpty()
-            .filter { it.isFile }
-            .map { CatalogDownload(it.name, it.absolutePath, it.length(), it.lastModified()) }
+            .filter { it.isFile && !it.name.endsWith(".sha256", ignoreCase = true) }
+            .map {
+                CatalogDownload(
+                    name = it.name,
+                    path = it.absolutePath,
+                    size = it.length(),
+                    modifiedAt = it.lastModified(),
+                    sha256 = readSidecar(it),
+                )
+            }
             .sortedByDescending { it.modifiedAt }
 
+    /** Extensions a downloaded package may keep; anything else is stored as a plain zip. */
+    private val ALLOWED_ASSET_EXTS = setOf("apk", "zip", "jar")
+
     fun fileName(moduleId: String, tag: String, assetName: String): String {
+        // Normalize the extension: assetName comes from the Release API, so a crafted name could
+        // smuggle double extensions or path separators into the download directory.
         val ext = assetName.substringAfterLast('.', "zip").lowercase(Locale.US)
+            .takeIf { it in ALLOWED_ASSET_EXTS } ?: "zip"
         val safeTag = tag.replace(Regex("""[^A-Za-z0-9._-]"""), "_").ifBlank { "latest" }
         val safeId = moduleId.replace(Regex("""[^A-Za-z0-9._-]"""), "_")
         return "$safeId-$safeTag.$ext"
@@ -664,11 +702,18 @@ object CatalogDownloadStore {
         withContext(Dispatchers.IO) {
             val file = File(dir(context), fileName)
             file.writeBytes(bytes)
+            // Files persist until the user deletes them, so record a SHA-256 sidecar for integrity.
+            val digest = KeyboxMeta.sha256Hex(bytes)
+            runCatching { sidecarOf(file).writeText(digest) }
             DiagLog.info("catalog", tr("Downloaded {0} ({1}B)", fileName, bytes.size))
             file
         }
 
-    fun delete(path: String): Boolean = runCatching { File(path).delete() }.getOrDefault(false)
+    fun delete(path: String): Boolean = runCatching {
+        val file = File(path)
+        sidecarOf(file).delete()
+        file.delete()
+    }.getOrDefault(false)
 
     fun clear(context: Context): Int {
         val files = list(context)

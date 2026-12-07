@@ -82,7 +82,9 @@ object KeyboxRepository {
             val serials = entry.optJSONArray("serials")?.length() ?: 0
 
             items += KeyboxItem(
-                uid = "$EVOKER_ID:${entry.optString("sha256_xml", filename)}",
+                // optString(key, fallback) also returns the fallback for an empty string, which
+                // collapsed every sha-less entry onto the same uid; make the uid always unique.
+                uid = "$EVOKER_ID:${entry.optString("sha256_xml").ifBlank { "#$index:$filename" }}",
                 sourceId = EVOKER_ID,
                 sourceTitle = EVOKER_TITLE,
                 name = filename,

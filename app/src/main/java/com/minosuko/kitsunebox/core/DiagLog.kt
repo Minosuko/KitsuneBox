@@ -27,6 +27,26 @@ object DiagLog {
 
     private const val MAX_ENTRIES = 600
 
+    /**
+     * Sensitive-content redaction.
+     *
+     * Root commands echo file contents (a keybox XML contains private key blocks), and downloads
+     * may embed tokens in URLs or bodies. Anything that looks like a private key block or a long
+     * base64 blob is masked before the line enters the ring buffer, so an exported report can be
+     * shared without leaking the keybox material.
+     */
+    private val privateKeyBlock =
+        Regex("""(<PrivateKey[^>]*>)[\s\S]*?(</PrivateKey>)""", RegexOption.IGNORE_CASE)
+
+    /** 80+ chars of base64: real tokens / keys are far longer than any id we care to show. */
+    private val longBase64 = Regex("""[A-Za-z0-9+/]{80,}={0,2}""")
+
+    fun redact(text: String): String = text
+        .replace(privateKeyBlock) { m ->
+            "${m.groupValues[1]}[REDACTED]${m.groupValues[2]}"
+        }
+        .replace(longBase64, "[REDACTED]")
+
     private val lock = Any()
     private val buffer = ArrayDeque<LogEntry>(MAX_ENTRIES)
     private val _entries = MutableStateFlow<List<LogEntry>>(emptyList())
@@ -50,7 +70,9 @@ object DiagLog {
     }
 
     private fun append(level: LogLevel, scope: String, message: String) {
-        val entry = LogEntry(System.currentTimeMillis(), level, scope, message)
+        // Redact at the single choke point: no matter which caller logs file content or URLs,
+        // private key blocks and long base64 blobs never reach the exportable report.
+        val entry = LogEntry(System.currentTimeMillis(), level, scope, redact(message))
         // Ring buffer + one snapshot per append: appending used to rebuild the whole 600-entry
         // list via subList/plus on every log line, which is the hottest path in the app (every
         // root command and every WebUI asset lands here).

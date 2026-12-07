@@ -379,6 +379,20 @@ fun SettingsScreen(
                     trailing = { MochiSwitch(settings.requireCredential, { viewModel.setRequireCredential(it) }) },
                 )
             }
+            row(key = "auto-accessibility") {
+                MochiListRow(
+                    title = tr("Auto-restore keep-alive service"),
+                    subtitle = tr("Re-enable the accessibility keep-alive after reboot (requires Root)"),
+                    trailing = { MochiSwitch(settings.autoRestoreAccessibility, { viewModel.setAutoRestoreAccessibility(it) }) },
+                )
+            }
+            row(key = "secure-screen") {
+                MochiListRow(
+                    title = tr("Block screen capture"),
+                    subtitle = tr("Prevents screenshots, recording, and a visible recents thumbnail (FLAG_SECURE)"),
+                    trailing = { MochiSwitch(settings.secureScreen, { viewModel.setSecureScreen(it) }) },
+                )
+            }
         }
 
         mochiListSection(colors = glassColors,

@@ -230,7 +230,17 @@ MochiLazyCompactTitleScaffold(
                 row(key = "file-${file.path}") {
                     MochiListRow(
                         title = file.name,
-                        subtitle = "${formatBytes(file.size)} - ${formatDateTime(file.modifiedAt)}",
+                        subtitle = buildString {
+                            append(formatBytes(file.size)).append(" - ").append(formatDateTime(file.modifiedAt))
+                            append('\n')
+                            append(
+                                if (file.sha256 != null) {
+                                    "SHA-256 ${file.sha256.take(16)}…"
+                                } else {
+                                    tr("SHA-256 unknown (downloaded by an older build)")
+                                }
+                            )
+                        },
                         value = tr("Manage"),
                         chevron = true,
                         leading = { MochiIonicon("archive") },

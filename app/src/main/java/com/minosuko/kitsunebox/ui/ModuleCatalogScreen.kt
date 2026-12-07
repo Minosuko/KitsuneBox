@@ -890,6 +890,15 @@ fun ModuleDownloadsScreen(
                             color = scheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 2.dp),
                         )
+                        Text(
+                            if (file.sha256 != null) {
+                                "SHA-256 ${file.sha256.take(16)}…"
+                            } else {
+                                tr("SHA-256 unknown (downloaded by an older build)")
+                            },
+                            style = MochiTheme.textStyles.footnote,
+                            color = scheme.outline,
+                        )
                         Row(
                             Modifier.padding(top = 8.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),

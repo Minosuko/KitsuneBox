@@ -199,13 +199,29 @@ fun HomeScreen(
             ) {
                 HomeGridCard(
                     modifier = Modifier.weight(1f),
-                    title = "Tricky Store",
-                    summary = tr("Module status, backups, and replacement target"),
+                    // Reflect whichever backend is present: both installed shows "TS + OMK",
+                    // OMK-only shows Oh My Keymint, nothing shows the fallback label.
+                    title = when {
+                        module?.installed == true && state.scan?.omk != null -> "TS + OMK"
+                        module?.installed == true -> "Tricky Store"
+                        state.scan?.omk != null -> "Oh My Keymint"
+                        else -> tr("Not recognized")
+                    },
+                    summary = when {
+                        state.scan?.omkRunning == true -> tr("OMK daemon running; its keybox takes precedence")
+                        module?.installed == true -> tr("Module status, backups, and replacement target")
+                        state.scan?.omk != null -> tr("Module status, backups, and replacement target")
+                        else -> "Tricky Store / Oh My Keymint"
+                    },
                     icon = "cube",
                     iconContainer = scheme.primaryContainer,
                     iconContent = scheme.onPrimaryContainer,
                     sourceKey = SourceModule,
-                    badge = if (module?.installed == true) tr("Recognized") else null,
+                    badge = when {
+                        state.scan?.omkRunning == true -> tr("OMK running")
+                        module?.installed == true || state.scan?.omk != null -> tr("Recognized")
+                        else -> null
+                    },
                     onClick = onOpenModule,
                 )
                 val attestation = state.attestation

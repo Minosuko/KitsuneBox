@@ -103,6 +103,8 @@ data class DexoptRuntime(
     val currentPackage: String? = null,
     val message: String? = null,
     val finishedAt: Long? = null,
+    /** Non-null when the compile runs at the default thread count because setprop was blocked. */
+    val threadNote: String? = null,
 )
 
 object DexoptStore {
@@ -223,14 +225,6 @@ object DexoptRunner {
         // If initial.done.size were reused directly, resuming a task would show "already done > needs compile".
         var doneCount = 0
         var failedCount = 0
-        _state.value = DexoptRuntime(
-            running = true,
-            jobId = initial.id,
-            total = total,
-            done = 0,
-            failed = 0,
-            message = tr("Preparing to compile {0} apps", packages.size),
-        )
 
         val threadValue = when (threads) {
             DexoptThreads.SYSTEM -> null
@@ -238,9 +232,27 @@ object DexoptRunner {
             else -> threads.value
         }
         val originalThreads = if (threadValue != null) getProp("dalvik.vm.dex2oat-threads") else null
-        if (threadValue != null) {
-            Shell.su("setprop dalvik.vm.dex2oat-threads $threadValue")
-        }
+        // setprop is blocked on some ROMs; detect that up front and say so instead of letting the
+        // whole compile run silently at the default thread count.
+        val threadNote: String? = if (threadValue != null) {
+            val applied = Shell.su("setprop dalvik.vm.dex2oat-threads $threadValue")
+            if (applied.ok) {
+                null
+            } else {
+                DiagLog.warn("dexopt", tr("Failed to set the thread count: {0}", applied.brief()))
+                tr("Could not set the thread count; this ROM restricts dalvik.vm.dex2oat-threads")
+            }
+        } else null
+
+        _state.value = DexoptRuntime(
+            running = true,
+            jobId = initial.id,
+            total = total,
+            done = 0,
+            failed = 0,
+            message = tr("Preparing to compile {0} apps", packages.size),
+            threadNote = threadNote,
+        )
 
         var job = initial
         try {
@@ -268,7 +280,11 @@ object DexoptRunner {
                     failedCount++
                     job.copy(failed = job.failed + (pkg to lastError))
                 }
-                DexoptStore.save(context, job)
+                // Throttle persistence: the job.json rewrite costs a disk flush, so every 5 apps
+                // (plus the final one) is plenty — a crash loses at most 4 apps of bookkeeping.
+                if ((index + 1) % 5 == 0 || index == packages.lastIndex) {
+                    DexoptStore.save(context, job)
+                }
                 _state.value = _state.value.copy(
                     done = doneCount,
                     failed = failedCount,
@@ -277,14 +293,20 @@ object DexoptRunner {
             }
         } finally {
             if (threadValue != null) {
-                val restore = originalThreads?.takeIf { it.isNotBlank() } ?: ""
-                Shell.su(
-                    if (restore.isNotEmpty()) {
-                        "setprop dalvik.vm.dex2oat-threads $restore"
-                    } else {
-                        "setprop dalvik.vm.dex2oat-threads 0"
-                    },
-                )
+                // The restore must survive cancellation: if the user cancels the compile while the
+                // suspend Shell.su is in flight, a CancellationException would otherwise skip the
+                // dalvik.vm.dex2oat-threads reset and leave the system property pointing at the
+                // compile-time thread count for every future dex2oat. Run it in NonCancellable.
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                    val restore = originalThreads?.takeIf { it.isNotBlank() } ?: ""
+                    Shell.su(
+                        if (restore.isNotEmpty()) {
+                            "setprop dalvik.vm.dex2oat-threads $restore"
+                        } else {
+                            "setprop dalvik.vm.dex2oat-threads 0"
+                        },
+                    )
+                }
             }
             val finalJob = job.copy(status = if (cancelled) "paused" else "finished")
             DexoptStore.save(context, finalJob)
@@ -395,11 +417,17 @@ object DexoptReportStore {
                 failedDetail = failedDetail,
             )
         }
-    }.getOrDefault(emptyList())
+    }.getOrDefault(emptyList()).let { list ->
+        // Stored reports can contain duplicate ids (a re-run after a crash reuses the id);
+        // duplicates collide with LazyColumn row keys. Keep the newest occurrence of each id.
+        list.reversed().distinctBy { it.id }.reversed()
+    }
 
     fun append(context: Context, report: DexoptReport) {
         runCatching {
-            val list = (load(context) + report).takeLast(50)
+            // Drop any earlier report with the same id before appending, so LazyColumn keys stay
+            // unique and "Key ... was already used" crashes can never happen.
+            val list = (load(context).filterNot { it.id == report.id } + report).takeLast(50)
             val arr = org.json.JSONArray()
             list.forEach { r ->
                 arr.put(org.json.JSONObject().apply {

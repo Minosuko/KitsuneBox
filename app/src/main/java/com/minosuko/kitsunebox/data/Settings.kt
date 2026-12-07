@@ -23,6 +23,14 @@ data class AppSettings(
     val keepBackups: Int = 5,
     /** Ask for the device credential (PIN / pattern / biometric) right before writing. */
     val requireCredential: Boolean = false,
+    /**
+     * Re-enable the keep-alive accessibility service automatically after a reboot, provided root
+     * is granted. Restoring it manually after every reboot is easy to forget; disabling this stops
+     * the app from touching system settings on its own.
+     */
+    val autoRestoreAccessibility: Boolean = true,
+    /** Block screenshots / recents thumbnail (FLAG_SECURE): prevents keybox content leaking. */
+    val secureScreen: Boolean = false,
     /** Whether the attestation page shows the certificate chain and attestation details. */
     val attestationShowDetails: Boolean = true,
     /** Attestation timeout in seconds; Keystore on some devices may hang. */
@@ -80,6 +88,8 @@ class SettingsStore(context: Context) {
         savedTarget = prefs.getString(KEY_TARGET, null)?.takeIf { it.isNotBlank() },
         keepBackups = prefs.getInt(KEY_KEEP_BACKUPS, 5).coerceIn(1, 50),
         requireCredential = prefs.getBoolean(KEY_REQUIRE_CREDENTIAL, false),
+        autoRestoreAccessibility = prefs.getBoolean(KEY_AUTO_ACCESSIBILITY, true),
+        secureScreen = prefs.getBoolean(KEY_SECURE_SCREEN, false),
         attestationShowDetails = prefs.getBoolean(KEY_ATTEST_DETAILS, true),
         attestationTimeoutSec = prefs.getInt(KEY_ATTEST_TIMEOUT, 10).coerceIn(5, 30),
         textScale = prefs.getFloat(KEY_TEXT_SCALE, 1f).coerceIn(0.7f, 1.5f),
@@ -119,6 +129,8 @@ class SettingsStore(context: Context) {
             .putString(KEY_TARGET, settings.savedTarget)
             .putInt(KEY_KEEP_BACKUPS, settings.keepBackups)
             .putBoolean(KEY_REQUIRE_CREDENTIAL, settings.requireCredential)
+            .putBoolean(KEY_AUTO_ACCESSIBILITY, settings.autoRestoreAccessibility)
+            .putBoolean(KEY_SECURE_SCREEN, settings.secureScreen)
             .putBoolean(KEY_ATTEST_DETAILS, settings.attestationShowDetails)
             .putInt(KEY_ATTEST_TIMEOUT, settings.attestationTimeoutSec)
             .putFloat(KEY_TEXT_SCALE, settings.textScale)
@@ -146,6 +158,8 @@ class SettingsStore(context: Context) {
         const val KEY_TARGET = "saved_target"
         const val KEY_KEEP_BACKUPS = "keep_backups"
         const val KEY_REQUIRE_CREDENTIAL = "require_credential"
+        const val KEY_AUTO_ACCESSIBILITY = "auto_restore_accessibility"
+        const val KEY_SECURE_SCREEN = "secure_screen"
         const val KEY_ATTEST_DETAILS = "attestation_show_details"
         const val KEY_ATTEST_TIMEOUT = "attestation_timeout_sec"
         const val KEY_TEXT_SCALE = "text_scale"

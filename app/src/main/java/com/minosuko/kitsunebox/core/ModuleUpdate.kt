@@ -65,6 +65,8 @@ data class DownloadedModule(
     val path: String,
     val size: Long,
     val modifiedAt: Long,
+    /** SHA-256 recorded at download time; null for zips downloaded by older builds. */
+    val sha256: String? = null,
 )
 
 object ModuleUpdateChecker {
@@ -261,7 +263,14 @@ object ModuleUpdateChecker {
                 }
             } catch (t: Throwable) {
                 // GitHub is only a cross-check; its failure does not overwrite the updateJson result.
-                DiagLog.warn("update", tr("{0} GitHub Release query failed: {1}", module.id, t.message))
+                // Surface the anonymous-quota case distinctly so users understand the silent result.
+                if (t is com.minosuko.kitsunebox.data.Http.HttpException &&
+                    Regex("""HTTP (403|429)""").containsMatchIn(t.message.orEmpty())
+                ) {
+                    DiagLog.warn("update", tr("{0} GitHub API rate limited; skipping cross-check", module.id))
+                } else {
+                    DiagLog.warn("update", tr("{0} GitHub Release query failed: {1}", module.id, t.message))
+                }
             }
         }
 
@@ -295,7 +304,30 @@ object ModuleUpdateChecker {
         val current = module.version?.trim()?.removePrefix("v").orEmpty()
         val latest = version?.trim()?.removePrefix("v").orEmpty()
         if (current.isBlank() || latest.isBlank()) return false
-        return current != latest
+        // Numeric-aware comparison: "2.5" vs "2.4" and "v1.0" vs "1.0.0" must not be decided by
+        // plain string inequality (which would flag equal versions as updates or miss real ones).
+        val cmp = compareVersions(current, latest) ?: return false
+        return cmp < 0
+    }
+
+    /**
+     * Numeric version comparison returning -1 / 0 / 1. Falls back to string comparison when either
+     * side is not fully numeric (pre-release tags etc.); returns null only if both are empty.
+     */
+    private fun compareVersions(a: String, b: String): Int? {
+        val partsA = a.split('.', '-', '_').map { it.toIntOrNull() }
+        val partsB = b.split('.', '-', '_').map { it.toIntOrNull() }
+        if (partsA.any { it == null } || partsB.any { it == null }) {
+            val byString = a.compareTo(b)
+            return if (byString < 0) -1 else if (byString > 0) 1 else 0
+        }
+        val n = maxOf(partsA.size, partsB.size)
+        for (i in 0 until n) {
+            val x = partsA.getOrNull(i) ?: 0
+            val y = partsB.getOrNull(i) ?: 0
+            if (x != y) return if (x > y) 1 else -1
+        }
+        return 0
     }
 
     private val githubRepo = Regex("""github\.com[/:]([^/]+)/([^/#?]+)""")
@@ -316,6 +348,15 @@ object ModuleDownloadStore {
 
     fun dir(context: Context): File = File(context.filesDir, "module-updates").apply { mkdirs() }
 
+    /** Each zip keeps a `.sha256` sidecar so later reuse can verify the archive. */
+    private fun sidecarOf(zip: File): File = File(zip.parentFile, "${zip.name}.sha256")
+
+    private fun readSidecar(zip: File): String? = runCatching {
+        val file = sidecarOf(zip)
+        if (!file.isFile) return null
+        file.readText().trim().takeIf { it.length == 64 }
+    }.getOrNull()
+
     fun list(context: Context): List<DownloadedModule> =
         dir(context).listFiles().orEmpty()
             .filter { it.isFile && it.name.endsWith(".zip", ignoreCase = true) }
@@ -325,6 +366,7 @@ object ModuleDownloadStore {
                     path = it.absolutePath,
                     size = it.length(),
                     modifiedAt = it.lastModified(),
+                    sha256 = readSidecar(it),
                 )
             }
             .sortedByDescending { it.modifiedAt }
@@ -334,19 +376,33 @@ object ModuleDownloadStore {
             val safe = fileName.replace(Regex("""[^A-Za-z0-9._-]"""), "_")
             val file = File(dir(context), safe)
             file.writeBytes(bytes)
+            // Record the SHA-256: the zip stays in the private directory, and the sidecar lets a
+            // later install verify it was not modified in between.
+            val digest = KeyboxMeta.sha256Hex(bytes)
+            runCatching { sidecarOf(file).writeText(digest) }
             DiagLog.info("update", tr("Downloaded {0} ({1}B) to the app's private directory", safe, bytes.size))
             file
         }
 
-    fun delete(path: String): Boolean = runCatching { File(path).delete() }.getOrDefault(false)
+    fun delete(path: String): Boolean = runCatching {
+        val file = File(path)
+        sidecarOf(file).delete()
+        file.delete()
+    }.getOrDefault(false)
 
     fun clear(context: Context): Int {
         val files = list(context)
         return files.count { delete(it.path) }
     }
 
-    fun safeFileName(moduleId: String, version: String?): String =
-        "${moduleId.replace(Regex("""[^A-Za-z0-9._-]"""), "_")}-${version ?: "latest"}.zip"
+    fun safeFileName(moduleId: String, version: String?): String {
+        // version comes from an upstream tag and may contain "/" or ".."; sanitize both parts.
+        val safeId = moduleId.replace(Regex("""[^A-Za-z0-9._-]"""), "_").ifBlank { "module" }
+        val safeVersion = (version ?: "latest")
+            .replace(Regex("""[^A-Za-z0-9._-]"""), "_")
+            .ifBlank { "latest" }
+        return "$safeId-$safeVersion.zip"
+    }
 
     /** Finds the most recent downloaded zip for a module (file name is generated as `<moduleId>-<version>.zip`). */
     fun forModule(files: List<DownloadedModule>, moduleId: String): DownloadedModule? {

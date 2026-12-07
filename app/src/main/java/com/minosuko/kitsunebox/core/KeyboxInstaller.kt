@@ -27,6 +27,29 @@ object KeyboxInstaller {
 
     private val stampFormat = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US)
 
+    /**
+     * Per-backend ownership / permission profile for the keybox target directory and file:
+     * - **Tricky Store**: root:root, dir 700, file 600.
+     * - **Oh My Keymint**: `/data/adb/omk/omkdata` or `/data/misc/keystore/omk`, owned by the
+     *   **keystore user**, dir 770, file 600. The keymint daemon runs as keystore, so a root-owned
+     *   file would be unreadable by the daemon and the keybox would silently not load.
+     */
+    private data class TargetProfile(
+        val label: String,
+        val owner: String,
+        val fileMode: String,
+        val dirMode: String,
+        /** Whether the backend's daemon only re-reads the keybox after a restart. */
+        val needsRestart: Boolean,
+    )
+
+    private fun profileFor(target: String): TargetProfile = when {
+        target.startsWith("/data/adb/omk/") || target.startsWith("/data/misc/keystore/omk/") ->
+            TargetProfile("Oh My Keymint", "keystore:keystore", "600", "770", needsRestart = true)
+        else ->
+            TargetProfile("Tricky Store", "0:0", "600", "700", needsRestart = false)
+    }
+
     suspend fun install(
         target: String,
         bytes: ByteArray,
@@ -59,8 +82,13 @@ object KeyboxInstaller {
         }
 
         val dir = target.substringBeforeLast('/')
+        val profile = profileFor(target)
         onProgress(InstallProgress(tr("Preparing target directory"), 0.10f))
-        val prepare = Shell.su("mkdir -p ${shQuote(dir)} && chmod 700 ${shQuote(dir)} && echo OK")
+        // Only create/chmod when missing: an existing OMK keystore directory must keep its
+        // ownership, and re-chmodding it could break the daemon's access.
+        val prepare = Shell.su(
+            "[ -d ${shQuote(dir)} ] || { mkdir -p ${shQuote(dir)} && chmod ${profile.dirMode} ${shQuote(dir)}; } && echo OK",
+        )
         if (!prepare.ok || !prepare.out.contains("OK")) {
             return InstallResult(
                 success = false,
@@ -79,22 +107,25 @@ object KeyboxInstaller {
             onProgress(InstallProgress(tr("Backing up original file"), 0.25f))
             val stamp = synchronized(stampFormat) { stampFormat.format(Date()) }
             val backup = "$target.bak.$stamp"
-            val originalSize = existsSize(target)
+            val originalHash = contentHash(target)
             val backupResult = Shell.su("cp -p ${shQuote(target)} ${shQuote(backup)} && echo OK")
-            val backupSize = Shell.su("[ -f ${shQuote(backup)} ] && stat -c %s ${shQuote(backup)}").out.trim().toLongOrNull()
-            if (!backupResult.ok || !backupResult.out.contains("OK") || originalSize == null || backupSize == null || backupSize != originalSize) {
-                DiagLog.error("install", tr("Backup failed: {0} original={1} backup={2}", backupResult.brief(), originalSize, backupSize))
+            val backupHash = contentHash(backup)
+            // Verify the backup with a content hash: identical size does not guarantee identical
+            // bytes (a partial copy or in-place edit keeps the size), and the backup is the only
+            // path back if the write fails halfway.
+            if (!backupResult.ok || !backupResult.out.contains("OK") || originalHash == null || backupHash == null || backupHash != originalHash) {
+                DiagLog.error("install", tr("Backup failed: {0} original={1} backup={2}", backupResult.brief(), originalHash, backupHash))
                 return InstallResult(
                     success = false,
                     title = tr("Backup failed; aborted"),
-                    detail = tr("Cannot create or verify backup {0} (original {1}B / backup {2}B). The original file was not modified.\n{3}", backup, originalSize ?: -1, backupSize ?: -1, backupResult.brief()),
+                    detail = tr("Cannot create or verify backup {0} (original {1} / backup {2}). The original file was not modified.\n{3}", backup, originalHash?.take(12) ?: "?", backupHash?.take(12) ?: "?", backupResult.brief()),
                     target = target,
                     backupPath = null,
                     sha256 = meta.sha256,
                 )
             }
             backupPath = backup
-            DiagLog.info("install", tr("Backup complete: {0} ({1}B)", backup, backupSize))
+            DiagLog.info("install", tr("Backup complete: {0}", backup))
         } else {
             DiagLog.warn("install", tr("Target does not exist; will create {0}", target))
         }
@@ -103,6 +134,9 @@ object KeyboxInstaller {
         onProgress(InstallProgress(tr("Writing new keybox"), 0.55f))
         val write = Shell.suWrite(temp, bytes)
         if (!write.ok) {
+            // Remove the half-written temp file before rolling back: some keystore / keymint
+            // daemons scan the directory and would pick up a partial file with 770-like modes.
+            Shell.su("rm -f ${shQuote(temp)}")
             restore(backupPath, target)
             return InstallResult(
                 success = false,
@@ -116,7 +150,7 @@ object KeyboxInstaller {
 
         onProgress(InstallProgress(tr("Replacing target file"), 0.80f))
         val move = Shell.su(
-            "chmod 600 ${shQuote(temp)} && chown 0:0 ${shQuote(temp)} && " +
+            "chmod ${profile.fileMode} ${shQuote(temp)} && chown ${profile.owner} ${shQuote(temp)} && " +
                 "mv -f ${shQuote(temp)} ${shQuote(target)} && " +
                 "{ restorecon ${shQuote(target)} 2>/dev/null || true; } && echo OK",
         )
@@ -134,37 +168,63 @@ object KeyboxInstaller {
         }
 
         onProgress(InstallProgress(tr("Verifying write result"), 0.92f))
-        val remote = Shell.su("sha256sum ${shQuote(target)} 2>/dev/null || md5sum ${shQuote(target)}")
-        val remoteHash = remote.out.trim().split(Regex("\\s+")).firstOrNull().orEmpty()
-        val hashKnown = remoteHash.length == 64
-        val hashMatches = remoteHash.equals(meta.sha256, ignoreCase = true)
-        val size = Shell.su("stat -c %s ${shQuote(target)}").out.trim().toLongOrNull()
-        val sizeOk = size == null || size == bytes.size.toLong()
+        // Strict verification: sha256sum with an md5sum fallback (ancient busybox); a NOHASH
+        // sentinel makes "no tool available" explicit instead of silently skipping the check.
+        val hashOut = Shell.su(
+            "sha256sum ${shQuote(target)} 2>/dev/null || md5sum ${shQuote(target)} 2>/dev/null || echo NOHASH",
+            sensitive = true,
+        ).out.trim()
+        val remoteHash = hashOut.lineSequence().firstOrNull()
+            ?.split(Regex("\\s+"))?.firstOrNull().orEmpty()
+        val shaKnown = remoteHash.length == 64
+        val shaMatches = shaKnown && remoteHash.equals(meta.sha256, ignoreCase = true)
 
-        if ((hashKnown && !hashMatches) || !sizeOk) {
+        // `wc -c < file` is more portable than stat; try stat only as a fallback.
+        val sizeOut = Shell.su(
+            "wc -c < ${shQuote(target)} 2>/dev/null || stat -c %s ${shQuote(target)} 2>/dev/null",
+            sensitive = true,
+        ).out
+        val size = sizeOut.lineSequence().mapNotNull { it.trim().toLongOrNull() }.firstOrNull()
+        val sizeMatches = size == bytes.size.toLong()
+
+        val verified = if (shaKnown) shaMatches else sizeMatches
+        if (!verified) {
             restore(backupPath, target)
-            DiagLog.error("install", tr("Verification failed: remote={0} local={1} size={2}", remoteHash, meta.sha256, size))
+            val reason = when {
+                shaKnown -> tr("SHA-256 mismatch (device {0} / local {1})", remoteHash, meta.sha256)
+                size != null -> tr("Size mismatch (device {0}B / local {1}B)", size, bytes.size)
+                else -> tr("Neither sha256sum nor stat worked; refusing to trust the write")
+            }
+            DiagLog.error("install", tr("Verification failed: {0}", reason))
             return InstallResult(
                 success = false,
                 title = tr("Verification failed; rolled back"),
-                detail = tr("The written file does not match the downloaded content (device {0} / local {1}).\n{2}", remoteHash.ifBlank { tr("No hash") }, meta.sha256, restoreNote(backupPath)),
+                detail = "$reason\n${restoreNote(backupPath)}",
                 target = target,
                 backupPath = backupPath,
                 sha256 = meta.sha256,
             )
+        }
+        if (!shaKnown) {
+            // Degraded verification: only the byte size matched, so say so in the log.
+            DiagLog.warn("install", tr("No sha256sum/md5sum available; verified by size only ({0}B)", bytes.size))
         }
 
         onProgress(InstallProgress(tr("Done"), 1f))
         DiagLog.info("install", tr("Replacement succeeded: {0} sha256={1} backup={2}", target, meta.sha256, backupPath ?: "-"))
         return InstallResult(
             success = true,
-            title = tr("Replaced keybox.xml"),
+            title = tr("Replaced {0} keybox", profile.label),
             detail = buildString {
                 appendLine(tr("Target: {0}", target))
+                appendLine(tr("Backend: {0}", profile.label))
                 appendLine(tr("Device ID: {0}", meta.deviceId ?: tr("Not declared")))
                 appendLine(tr("Certificates: {0} · earliest expiry {1}", meta.certificateCount, meta.expiryText()))
                 appendLine("SHA-256: ${meta.sha256.take(16)}…")
-                if (backupPath != null) append(tr("Backup: {0}", backupPath)) else append(tr("Backup: original file does not exist; no backup"))
+                appendLine(if (backupPath != null) tr("Backup: {0}", backupPath) else tr("Backup: original file does not exist; no backup"))
+                if (profile.needsRestart) {
+                    append(tr("{0}'s daemon only re-reads the keybox after a device restart", profile.label))
+                }
             },
             target = target,
             backupPath = backupPath,
@@ -172,12 +232,24 @@ object KeyboxInstaller {
         )
     }
 
-    private suspend fun existsSize(target: String): Long? =
-        Shell.su("stat -c %s ${shQuote(target)}").out.trim().toLongOrNull()
+    /**
+     * Content hash of a file on the device (SHA-256, falling back to MD5 for very old busybox
+     * builds). Used to verify backups byte-for-byte — identical size does not guarantee identical
+     * content, and the backup is the only way back if an install fails halfway.
+     */
+    private suspend fun contentHash(path: String): String? =
+        Shell.su("sha256sum ${shQuote(path)} 2>/dev/null || md5sum ${shQuote(path)} 2>/dev/null", sensitive = true)
+            .out.trim().lineSequence().firstOrNull()
+            ?.split(Regex("\\s+"))?.firstOrNull()?.takeIf { it.isNotBlank() }
 
     private suspend fun restore(backupPath: String?, target: String) {
         if (backupPath == null) return
-        val result = Shell.su("cp -p ${shQuote(backupPath)} ${shQuote(target)} && echo OK")
+        // cp -p preserves modes but the label may be wrong after crossing filesystems; restorecon
+        // fixes the SELinux context so keystore / keymint daemons accept the restored file.
+        val result = Shell.su(
+            "cp -p ${shQuote(backupPath)} ${shQuote(target)} && " +
+                "{ restorecon ${shQuote(target)} 2>/dev/null || true; } && echo OK",
+        )
         if (result.out.contains("OK")) {
             DiagLog.warn("install", tr("Rolled back from backup {0}", target))
         } else {

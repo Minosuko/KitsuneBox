@@ -13,12 +13,15 @@ data class ShellResult(
     val out: String,
     val err: String,
     val timedOut: Boolean = false,
+    /** True when the captured output exceeded the drain buffer — the response was cut short. */
+    val truncated: Boolean = false,
 ) {
     val ok: Boolean get() = code == 0 && !timedOut
 
     fun brief(): String = buildString {
         append("exit=").append(code)
         if (timedOut) append(" (timeout)")
+        if (truncated) append(" (truncated)")
         if (out.isNotBlank()) append(" | out=").append(out.trim().take(400))
         if (err.isNotBlank()) append(" | err=").append(err.trim().take(400))
     }
@@ -32,8 +35,16 @@ object Shell {
 
     const val DEFAULT_TIMEOUT_MS = 20_000L
 
-    suspend fun su(script: String, timeoutMs: Long = DEFAULT_TIMEOUT_MS): ShellResult =
-        exec(arrayOf("su", "-c", script), timeoutMs)
+    /**
+     * @param sensitive set to true when the script reads or writes secret content (keybox XML,
+     *   backups): the command echo in the diagnostics log then contains only the exit code and
+     *   output **sizes**, never the content itself.
+     */
+    suspend fun su(
+        script: String,
+        timeoutMs: Long = DEFAULT_TIMEOUT_MS,
+        sensitive: Boolean = false,
+    ): ShellResult = exec(arrayOf("su", "-c", script), timeoutMs, sensitive)
 
     /**
      * Runs [script] as root and streams each line of combined stdout to [onLine] as it is produced,
@@ -76,7 +87,11 @@ object Shell {
         result
     }
 
-    suspend fun exec(command: Array<String>, timeoutMs: Long = DEFAULT_TIMEOUT_MS): ShellResult =
+    suspend fun exec(
+        command: Array<String>,
+        timeoutMs: Long = DEFAULT_TIMEOUT_MS,
+        sensitive: Boolean = false,
+    ): ShellResult =
         withContext(Dispatchers.IO) {
             val started = System.currentTimeMillis()
             val result = try {
@@ -102,12 +117,21 @@ object Shell {
                     out = outStream.text(),
                     err = errStream.text(),
                     timedOut = !finished,
+                    truncated = outStream.truncated || errStream.truncated,
                 )
             } catch (t: Throwable) {
                 ShellResult(code = -2, out = "", err = "${t.javaClass.simpleName}: ${t.message}")
             }
-            val summary =
+            val summary = if (sensitive) {
+                // Sensitive scripts read or write keybox material: log only the shape (exit code,
+                // output sizes) so the exportable report never carries the secret content.
+                "${command.firstOrNull() ?: "?"} (sensitive) -> exit=${result.code}" +
+                    (if (result.timedOut) " (timeout)" else "") +
+                    " | out=${result.out.length}B err=${result.err.length}B" +
+                    " (${System.currentTimeMillis() - started}ms)"
+            } else {
                 "${command.firstOrNull() ?: "?"} -> ${result.brief()} (${System.currentTimeMillis() - started}ms)"
+            }
             // Command failure (non-zero exit code / timeout / failed to start) must be logged as error; otherwise the diagnostics page would be full of info and hide the problem.
             if (result.ok) DiagLog.info("shell", summary) else DiagLog.error("shell", summary)
             result
@@ -214,6 +238,8 @@ object Shell {
 
     private class Drainer(private val input: InputStream) : Thread() {
         private val buffer = ByteArrayOutputStream()
+        /** Set when the captured stream produced more than the buffer holds — the output was cut. */
+        @Volatile var truncated = false
 
         init {
             isDaemon = true
@@ -226,7 +252,17 @@ object Shell {
                     while (true) {
                         val read = stream.read(chunk)
                         if (read < 0) break
-                        synchronized(buffer) { buffer.write(chunk, 0, read) }
+                        synchronized(buffer) {
+                            // Capture up to the cap, then drop the rest: keybox / module output
+                            // never approaches this, and a runaway command must not balloon memory.
+                            val room = MAX_CAPTURE_BYTES - buffer.size()
+                            if (room <= 0) {
+                                truncated = true
+                            } else {
+                                buffer.write(chunk, 0, minOf(read, room))
+                                if (read > room) truncated = true
+                            }
+                        }
                     }
                 }
             } catch (_: Throwable) {
@@ -236,6 +272,8 @@ object Shell {
 
         fun text(): String = synchronized(buffer) { buffer.toString("UTF-8") }
     }
+
+    private const val MAX_CAPTURE_BYTES = 8 * 1024 * 1024
 
     /**
      * Streams [source] to [path] as root using a **chunked** base64 stream. The whole-payload

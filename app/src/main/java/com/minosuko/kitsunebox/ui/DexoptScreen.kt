@@ -166,6 +166,14 @@ MochiLazyCompactTitleScaffold(
                     color = scheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 6.dp),
                 )
+                runtime.threadNote?.let { note ->
+                    Text(
+                        note,
+                        style = MochiTheme.textStyles.footnote,
+                        color = scheme.error,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
                 if (ui.loadingApps) {
                     Text(
                         tr("Reading app list…"),
@@ -344,8 +352,10 @@ MochiLazyCompactTitleScaffold(
                 header = tr("Compilation report"),
                 footer = tr("Records the scope, mode, threads, and success/failure counts of each compilation (latest 50 kept)."),
             ) {
-                ui.reports.asReversed().take(10).forEach { report ->
-                    row(key = "report-${report.id}") {
+                // Index-suffixed row keys: a stored report id can repeat (see DexoptReportStore),
+                // and duplicate LazyColumn keys crash the list.
+                ui.reports.asReversed().take(10).forEachIndexed { index, report ->
+                    row(key = "report-${report.id}-$index") {
                         MochiListRow(
                             title = formatDateTime(report.finishedAt),
                             subtitle = tr("Succeeded {0} · Failed {1} · {2}", report.done, report.failed, threadLabel(report.threads)),

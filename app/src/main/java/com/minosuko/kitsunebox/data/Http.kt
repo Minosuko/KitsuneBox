@@ -16,9 +16,64 @@ class DownloadCancelledException : Exception(tr("Download cancelled (data)"))
 
 object Http {
 
-    private const val USER_AGENT = "KitsuneBox/3.0 (Android)"
+    private const val USER_AGENT = "KitsuneBox/${com.minosuko.kitsunebox.BuildConfig.VERSION_NAME} (Android)"
 
     suspend fun getText(url: String): String = String(getBytes(url), Charsets.UTF_8)
+
+    /** Maximum number of redirects followed per request; every hop is re-checked for HTTPS. */
+    private const val MAX_REDIRECTS = 5
+
+    /**
+     * Forces **HTTPS** for every request: updateJson endpoints sometimes advertise `http://` URLs,
+     * and a downgrade would let a compromised network read or rewrite keybox / module downloads.
+     * Plain http is only tolerated for loopback (local testing).
+     */
+    private fun checkedUrl(url: String): String {
+        val httpIndex = url.indexOf("http://", 0, ignoreCase = true)
+        if (httpIndex < 0) return url
+        val host = runCatching { URL(url).host }.getOrDefault("")
+        if (host == "localhost" || host == "127.0.0.1" || host == "::1") return url
+        return url.replaceFirst("http://", "https://", ignoreCase = true)
+    }
+
+    /** Default hard cap: text / JSON / keybox XML payloads; module zips pass an explicit larger limit. */
+    const val DEFAULT_MAX_BYTES = 8L * 1024 * 1024
+
+    /**
+     * Opens [url] enforcing **HTTPS on every redirect hop**.
+     *
+     * Android's `HttpURLConnection` with `instanceFollowRedirects = true` silently follows
+     * `https → http` downgrades across hosts; this manual follower re-runs [checkedUrl] on every
+     * hop, so a compromised CDN can never bounce a keybox / module download onto plain HTTP.
+     */
+    private fun openChecked(url: String): HttpURLConnection {
+        var current = checkedUrl(url)
+        var redirects = 0
+        while (true) {
+            val connection = (URL(current).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 15_000
+                readTimeout = 30_000
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", USER_AGENT)
+                setRequestProperty("Accept", "application/json, application/xml, text/plain, */*")
+            }
+            val code = connection.responseCode
+            if (code in 300..399 && code != HttpURLConnection.HTTP_NOT_MODIFIED) {
+                val location = connection.getHeaderField("Location")
+                connection.disconnect()
+                if (location.isNullOrBlank()) {
+                    throw HttpException("HTTP $code without a Location header; cannot follow redirect")
+                }
+                if (++redirects > MAX_REDIRECTS) {
+                    throw HttpException("More than $MAX_REDIRECTS redirects; aborting (possible redirect loop)")
+                }
+                current = checkedUrl(URL(URL(current), location).toString())
+                continue
+            }
+            return connection
+        }
+    }
 
     /**
      * File-based variant of [isValidZip] for archives that live on disk: reads only the 4-byte
@@ -198,18 +253,16 @@ object Http {
 
     suspend fun getBytes(
         url: String,
+        /** Hard cap on the downloaded size; a compromised host must not balloon the heap. */
+        maxBytes: Long = DEFAULT_MAX_BYTES,
         /** Kept last so the trailing-lambda form `getBytes(url) { read, total -> ... }` still works. */
         onProgress: ((read: Long, total: Long) -> Unit)? = null,
     ): ByteArray = withContext(Dispatchers.IO) {
         var connection: HttpURLConnection? = null
         var completionHandle: kotlinx.coroutines.DisposableHandle? = null
         try {
-            connection = (URL(url).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 15_000
-                readTimeout = 30_000
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", USER_AGENT)
+            // openChecked enforces HTTPS on every redirect hop (no http downgrade across hosts).
+            connection = openChecked(url).apply {
                 // Neutral Accept header: asking for text formats first can make some servers reply with
                 // an HTML page instead of the binary ZIP we are downloading. `*/*` keeps JSON APIs
                 // working (getText uses this too) while letting file hosts serve the real bytes.
@@ -225,10 +278,18 @@ object Http {
                 throw HttpException("HTTP $code ${connection.responseMessage.orEmpty()}".trim() + if (errorBody.isNotBlank()) " | $errorBody" else "")
             }
             val total = connection.contentLengthLong.takeIf { it > 0 } ?: -1L
-            val output = ByteArrayOutputStream(if (total > 0) total.toInt() else 16 * 1024)
+            // Reject oversized payloads before reading a single byte; a declared total can also
+            // overflow the Int-sized ByteArrayOutputStream preallocation.
+            if (total > maxBytes) {
+                throw HttpException("Response is $total bytes, over the $maxBytes limit; aborting")
+            }
+            val initialSize = if (total in 1..Int.MAX_VALUE.toLong()) total.toInt() else 16 * 1024
+            val output = ByteArrayOutputStream(initialSize)
             connection.inputStream.use { input ->
                 val buffer = ByteArray(16 * 1024)
                 var readTotal = 0L
+                var lastReportAt = 0L
+                var lastReported = -1L
                 while (true) {
                     // On user cancel the coroutine is no longer active; throw a dedicated exception and skip the network-failure log.
                     val job = currentCoroutineContext()[kotlinx.coroutines.Job]
@@ -242,10 +303,26 @@ object Http {
                         }
                         throw t
                     }
-                    if (read < 0) break
-                    output.write(buffer, 0, read)
+                    if (read < 0) {
+                        // Stream ended without a known total; report the final 100% progress once.
+                        if (onProgress != null && lastReported != readTotal) {
+                            onProgress.invoke(readTotal, total)
+                        }
+                        break
+                    }
                     readTotal += read
-                    onProgress?.invoke(readTotal, total)
+                    if (readTotal > maxBytes) throw HttpException("Response exceeds $maxBytes bytes; aborting")
+                    output.write(buffer, 0, read)
+                    // Throttle progress callbacks to ~5/second: per-16KB-chunk invocations caused
+                    // heavy state churn on fast downloads (50MB = ~3000 recompositions).
+                    if (onProgress != null) {
+                        val now = System.currentTimeMillis()
+                        if (now - lastReportAt >= 200) {
+                            lastReportAt = now
+                            lastReported = readTotal
+                            onProgress.invoke(readTotal, total)
+                        }
+                    }
                 }
             }
             val bytes = output.toByteArray()
@@ -260,48 +337,6 @@ object Http {
             throw t
         } finally {
             completionHandle?.dispose()
-            connection?.disconnect()
-        }
-    }
-
-    /**
-     * POSTs [body] as JSON and returns the response text.
-     *
-     * The body is **never** written to the diagnostics log, so callers can safely post sensitive
-     * payloads (tokens, certificates) without them ending up in the in-memory report.
-     */
-    suspend fun postJson(
-        url: String,
-        body: ByteArray,
-        headers: Map<String, String> = emptyMap(),
-        timeoutMs: Int = 30_000,
-    ): String = withContext(Dispatchers.IO) {
-        var connection: HttpURLConnection? = null
-        try {
-            connection = (URL(url).openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 15_000
-                readTimeout = timeoutMs
-                doOutput = true
-                instanceFollowRedirects = false
-                setRequestProperty("User-Agent", USER_AGENT)
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                setRequestProperty("Accept", "application/json")
-                headers.forEach { (key, value) -> setRequestProperty(key, value) }
-            }
-            connection.outputStream.use { it.write(body) }
-            val code = connection.responseCode
-            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-            val text = stream?.readBytes()?.toString(Charsets.UTF_8).orEmpty()
-            DiagLog.info("http", tr("POST {0} -> HTTP {1} ({2}B omitted)", URL(url).host, code, body.size))
-            if (code !in 200..299) {
-                throw HttpException("HTTP $code ${connection.responseMessage.orEmpty()}".trim() + if (text.isNotBlank()) " | ${text.take(180)}" else "")
-            }
-            text
-        } catch (t: Throwable) {
-            DiagLog.error("http", tr("POST {0} failed: {1}: {2}", runCatching { URL(url).host }.getOrDefault("?"), t.javaClass.simpleName, t.message))
-            throw t
-        } finally {
             connection?.disconnect()
         }
     }

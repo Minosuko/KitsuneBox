@@ -153,6 +153,18 @@ fun KitsuneBoxApp(viewModel: AppViewModel) {
             delay(120)
             viewModel.start()
         }
+        // Screen capture guard: with FLAG_SECURE the app cannot be screenshotted / recorded and
+        // shows a blank thumbnail in the recents list, so keybox content cannot leak that way.
+        LaunchedEffect(settings.secureScreen) {
+            val activity = context as? android.app.Activity
+            activity?.window?.let { window ->
+                if (settings.secureScreen) {
+                    window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
+        }
         LaunchedEffect(state.message) {
             val message = state.message
             if (message != null) {

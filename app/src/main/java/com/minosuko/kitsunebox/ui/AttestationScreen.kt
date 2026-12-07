@@ -324,6 +324,27 @@ MochiLazyCompactTitleScaffold(
                             )
                         }
                     }
+                    if (state.revocationBlocked && !state.revocationUpdating) {
+                        // The check was refused because the list is missing or stale; say so and
+                        // point at the fetch action instead of showing a possibly wrong verdict.
+                        row(key = "revocation-blocked") {
+                            MochiListRow(
+                                title = tr("Check not run: revocation list unavailable"),
+                                subtitle = buildString {
+                                    append(
+                                        if (state.revocationAt <= 0L) {
+                                            tr("No revocation list has been fetched yet")
+                                        } else {
+                                            tr("The revocation list is older than 24 hours")
+                                        }
+                                    )
+                                    append(tr("Fetch the latest list, then run the check again"))
+                                },
+                                value = tr("Blocked"),
+                                destructive = true,
+                            )
+                        }
+                    }
                 }
             }
 

@@ -30,6 +30,9 @@ import ui.feice.mochi.navigation.MochiLazyCompactTitleScaffold
 import com.minosuko.kitsunebox.i18n.tr
 import ui.feice.mochi.list.rows
 
+/** Rows rendered in the log list; the full buffer stays available via the export/copy actions. */
+private const val LOG_PREVIEW_LIMIT = 200
+
 @Composable
 fun DiagnosticsScreen(
     state: AppState,
@@ -44,6 +47,9 @@ fun DiagnosticsScreen(
     var selectedLogEntry by remember { mutableStateOf<LogEntry?>(null) }
     // Reverse order is computed only once per log change; it's done here because remember can't be called inside the list builder below.
     val orderedLog = remember(log) { log.asReversed() }
+    // Cap the rendered rows: compositing 600 glass list rows is measurably slower, and the tail
+    // of the log is rarely what anyone reads.
+    val visibleLog = remember(orderedLog) { orderedLog.take(LOG_PREVIEW_LIMIT) }
 
     fun copyToClipboard(text: String, label: String) {
         val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -147,12 +153,21 @@ MochiLazyCompactTitleScaffold(
             }
         }
 
-        mochiListSection(colors = glassColors, key = "logs", header = tr("Recent logs"), footer = tr("Newest first.")) {
+        mochiListSection(
+            colors = glassColors,
+            key = "logs",
+            header = tr("Recent logs"),
+            footer = if (log.size > LOG_PREVIEW_LIMIT) {
+                tr("Showing the newest {0} entries (of {1}); tap any entry for the full message.", LOG_PREVIEW_LIMIT, log.size)
+            } else {
+                tr("Newest first.")
+            },
+        ) {
             if (log.isEmpty()) {
                 row(key = "empty") { MochiListRow(tr("No logs")) }
             } else {
-                rows(count = orderedLog.size, key = { index -> index }) { index ->
-                    val entry = orderedLog[index]
+                rows(count = visibleLog.size, key = { index -> index }) { index ->
+                    val entry = visibleLog[index]
                     MochiListRow(
                         // A 400-character long title would stretch to a dozen lines; as you scroll, every entry would need text relayout.
                         // Compress it into a single-line preview; tapping the row shows the full message.

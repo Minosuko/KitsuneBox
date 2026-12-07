@@ -48,39 +48,53 @@ fun ModuleScreen(
     }
 
     val module = state.scan?.module
+    val omk = state.scan?.omk
+    val omkRunning = state.scan?.omkRunning == true
     val meta = state.currentMeta
     val candidates = state.scan?.candidates.orEmpty()
     val backupCount = state.backups?.entries?.size
 
     val glassColors = glassListColors()
 MochiLazyCompactTitleScaffold(
-        title = "Tricky Store",
+        // Title follows the recognized backend so an OMK-only install is not mislabeled.
+        title = when {
+            module?.installed == true && omk != null -> "TS + OMK"
+            module?.installed == true -> "Tricky Store"
+            omk != null -> "Oh My Keymint"
+            else -> tr("Not recognized")
+        },
         subtitle = tr("Module and current keybox"),
         navigationIcon = navigationIcon,
     ) {
-        mochiListSection(colors = glassColors, 
+        mochiListSection(colors = glassColors,
             key = "module",
             header = tr("Module"),
-            footer = if (module?.installed == true) null else tr("No module directory found; confirm it was flashed and the device rebooted."),
+            footer = if (module?.installed == true || omk != null) null else tr("No module directory found; confirm it was flashed and the device rebooted."),
         ) {
             row(key = "state") {
                 MochiListRow(
-                    title = tr("Installation status"),
-                    subtitle = module?.installDir,
+                    title = "Tricky Store",
+                    subtitle = module?.moduleName ?: module?.installDir,
                     value = when {
                         state.scanning -> tr("Scanning")
-                        module?.installed == true -> tr("Installed")
-                        state.scan == null -> "—"
+                        module?.installed == true -> module.version?.let { "v$it" } ?: tr("Installed")
+                        state.scan == null -> "-"
                         else -> tr("Not installed")
                     },
                 )
             }
-            row(key = "version") {
-                MochiListRow(
-                    title = tr("Module version"),
-                    subtitle = module?.moduleName,
-                    value = module?.version?.let { "v$it" } ?: tr("Unknown"),
-                )
+            // OMK's ownership and daemon model differ, so show it as its own row.
+            if (omk != null) {
+                row(key = "omk") {
+                    MochiListRow(
+                        title = "Oh My Keymint",
+                        subtitle = when {
+                            omkRunning -> tr("daemon running · its keybox takes precedence")
+                            else -> tr("installed, daemon not running")
+                        },
+                        value = omk.version?.let { "v$it" } ?: tr("Unknown"),
+                    )
+                }
             }
             row(key = "rescan") {
                 MochiListButton(tr("Rescan module"), onClick = { viewModel.rescan() }, colors = glassListColors())

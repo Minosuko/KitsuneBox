@@ -141,6 +141,14 @@ MochiLazyCompactTitleScaffold(
                     Spacer(Modifier.height(10.dp))
                     MochiButton(
                         onClick = {
+                            viewModel.savePreviewToDownloads()
+                            showToast(tr("Exporting to Downloads"))
+                        },
+                        style = MochiButtonStyle.Tonal,
+                    ) { Text(tr("Save a copy to Downloads")) }
+                    Spacer(Modifier.height(10.dp))
+                    MochiButton(
+                        onClick = {
                             viewModel.cancelPreview()
                             onDone()
                             showToast(tr("Cancelled; the device was not modified"))

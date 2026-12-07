@@ -30,8 +30,23 @@ object ModuleLoadChecker {
 
     const val MODULE_DIR = "/data/adb/modules/tricky_store"
     const val UPDATE_DIR = "/data/adb/modules_update/tricky_store"
+    private const val TS_KEYBOX = "/data/adb/tricky_store/keybox.xml"
 
-    suspend fun check(expectedSha256: String?, root: RootInfo?): ModuleLoadStatus {
+    /** Oh My Keymint: module id fixed; its keybox lives in the keystore OMK data directory. */
+    private const val OMK_MODULE_DIR = "/data/adb/modules/oh_my_keymint"
+    private const val OMK_UPDATE_DIR = "/data/adb/modules_update/oh_my_keymint"
+    private const val OMK_KEYBOX = "/data/adb/omk/omkdata/keybox.xml"
+
+    /** The selected target belongs to Oh My Keymint, so its module paths must be probed instead. */
+    private fun isOmkTarget(targetPath: String?): Boolean =
+        targetPath != null &&
+            (targetPath.startsWith("/data/adb/omk/") || targetPath.startsWith("/data/misc/keystore/omk/"))
+
+    suspend fun check(
+        expectedSha256: String?,
+        root: RootInfo?,
+        targetPath: String? = null,
+    ): ModuleLoadStatus {
         val now = System.currentTimeMillis()
         if (root?.granted != true) {
             return ModuleLoadStatus(
@@ -47,7 +62,19 @@ object ModuleLoadChecker {
             )
         }
 
-        val result = Shell.su(script())
+        val omk = isOmkTarget(targetPath)
+        // The module id and paths follow the selected target: an OMK keybox must be checked against
+        // the Oh My Keymint module rather than Tricky Store, otherwise the verdict is meaningless.
+        val moduleLabel = if (omk) "Oh My Keymint" else "Tricky Store"
+        val moduleDirLabel = if (omk) OMK_MODULE_DIR else MODULE_DIR
+        val updateDirLabel = if (omk) OMK_UPDATE_DIR else UPDATE_DIR
+        val result = Shell.su(
+            script(
+                moduleDir = if (omk) OMK_MODULE_DIR else MODULE_DIR,
+                updateDir = if (omk) OMK_UPDATE_DIR else UPDATE_DIR,
+                keyboxPath = if (omk) OMK_KEYBOX else TS_KEYBOX,
+            ),
+        )
         if (!result.ok) {
             return ModuleLoadStatus(
                 state = ModuleLoadState.UNKNOWN,
@@ -118,14 +145,14 @@ object ModuleLoadChecker {
         when {
             moduleDir.isBlank() && keyboxSize == null -> {
                 state = ModuleLoadState.NOT_INSTALLED
-                reasons += tr("Neither {0} nor keybox.xml exists.", MODULE_DIR)
-                advice = tr("Flash the Tricky Store module, reboot, and check again.")
+                reasons += tr("Neither {0} nor keybox.xml exists.", moduleDirLabel)
+                advice = tr("Flash the {0} module, reboot, and check again.", moduleLabel)
             }
 
             updateDir.isNotBlank() || updateFlag -> {
                 state = ModuleLoadState.PENDING_REBOOT
                 needsReboot = true
-                reasons += tr("A pending module update exists ({0} or an update marker).", UPDATE_DIR)
+                reasons += tr("A pending module update exists ({0} or an update marker).", updateDirLabel)
                 reasons += tr("Magisk / KernelSU only merges the update directory into the module on the next boot; the old version is still running.")
                 advice = tr("Reboot the device to apply it, then check again.")
             }
@@ -133,7 +160,7 @@ object ModuleLoadChecker {
             keyboxSize == null -> {
                 state = ModuleLoadState.UNKNOWN
                 reasons += tr("The module directory exists, but no readable keybox.xml was found.")
-                advice = tr("Confirm Tricky Store has generated its configuration; reflash the module if necessary.")
+                advice = tr("Confirm {0} has generated its configuration; reflash the module if necessary.", moduleLabel)
             }
 
             disable || remove -> {
@@ -195,10 +222,10 @@ object ModuleLoadChecker {
             tr("Restart zygote only (may not be enough to reload modules)") to "su -c 'setprop ctl.restart zygote'",
         )
 
-    private fun script(): String = """
-        M=$MODULE_DIR
-        U=$UPDATE_DIR
-        K=/data/adb/tricky_store/keybox.xml
+    private fun script(moduleDir: String, updateDir: String, keyboxPath: String): String = """
+        M=$moduleDir
+        U=$updateDir
+        K=$keyboxPath
         [ -d "${'$'}M" ] && echo "MODDIR|${'$'}M" || echo "MODDIR|"
         [ -d "${'$'}U" ] && echo "UPDATEDIR|${'$'}U" || echo "UPDATEDIR|"
         [ -f "${'$'}M/disable" ] && echo "DISABLE|1" || echo "DISABLE|0"
