@@ -42,6 +42,24 @@ import ui.feice.mochi.theme.MochiTheme
 private const val TAG_LINK = "MD_LINK"
 
 /**
+ * Module descriptions are served by magiskmodule.com, which writes its images as root-relative
+ * paths (`/uploads/screenshots/...`). Resolution has to be relative to that host, otherwise Coil
+ * receives a path that cannot be fetched and no image ever appears.
+ */
+private const val IMAGE_HOST = "https://www.magiskmodule.com"
+
+/** Makes a description image URL absolute; already-absolute (and data) URLs pass through. */
+private fun resolveImageUrl(url: String): String = when {
+    url.startsWith("http://") || url.startsWith("https://") || url.startsWith("data:") -> url
+    url.startsWith("//") -> "https:$url"
+    url.startsWith("/") -> IMAGE_HOST + url
+    else -> "$IMAGE_HOST/$url"
+}
+
+/** A table cell that consists solely of one Markdown image. */
+private val CELL_IMAGE = Regex("^!\\[([^\\]]*)]\\(([^)\\s]+)\\)$")
+
+/**
  * Group map of [INLINE] (each alternative keeps only its inner content, no wrapper group):
  * 1 image-alt, 2 image-url, 3 link-text, 4 link-url, 5 bold, 6 code, 7 strike, 8 italic.
  * The image alternative comes first so `![alt](url)` is not mistaken for a `[alt](url)` link.
@@ -300,6 +318,38 @@ fun MarkdownText(
         )
     }
 
+    // A table cell: an image-only cell (common in module descriptions, `| ![shot](url) | ... |`)
+    // renders the picture itself; other cells stay text. The caller passes the `weight` modifier
+    // because it lives in a Row scope this local helper cannot see.
+    @Composable
+    fun MdTableCell(cell: String, header: Boolean, cellModifier: Modifier) {
+        val image = CELL_IMAGE.find(cell.trim())
+        if (image == null) {
+            MdText(
+                styled(cell),
+                blockStyle = style.copy(
+                    fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal,
+                    color = color,
+                ),
+                blockModifier = cellModifier.padding(10.dp),
+            )
+        } else {
+            val alt = image.groupValues[1]
+            val url = resolveImageUrl(image.groupValues[2])
+            coil3.compose.AsyncImage(
+                model = url,
+                contentDescription = alt.ifBlank { "module image" },
+                contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                modifier = cellModifier
+                    .padding(6.dp)
+                    .heightIn(max = 220.dp)
+                    .background(scheme.surfaceContainerHigh, MochiTheme.shapes.small)
+                    .clickable { runCatching { uriHandler.openUri(url) } }
+                    .padding(4.dp),
+            )
+        }
+    }
+
     Column(modifier) {
         blocks.forEach { block ->
             when (block) {
@@ -337,11 +387,7 @@ fun MarkdownText(
                 ) {
                     Row(Modifier.fillMaxWidth().background(scheme.surfaceContainerHigh)) {
                         block.headers.forEach { cell ->
-                            MdText(
-                                styled(cell),
-                                blockStyle = style.copy(fontWeight = FontWeight.SemiBold, color = color),
-                                blockModifier = Modifier.weight(1f).padding(10.dp),
-                            )
+                            MdTableCell(cell, header = true, cellModifier = Modifier.weight(1f))
                         }
                     }
                     block.rows.forEach { row ->
@@ -353,11 +399,7 @@ fun MarkdownText(
                         )
                         Row(Modifier.fillMaxWidth()) {
                             row.forEach { cell ->
-                                MdText(
-                                    styled(cell),
-                                    blockStyle = style.copy(color = color),
-                                    blockModifier = Modifier.weight(1f).padding(10.dp),
-                                )
+                                MdTableCell(cell, header = false, cellModifier = Modifier.weight(1f))
                             }
                         }
                     }
@@ -378,18 +420,21 @@ fun MarkdownText(
                     )
                 }
 
-                is MdBlock.Image -> coil3.compose.AsyncImage(
-                    model = block.url,
-                    contentDescription = block.alt.ifBlank { "module image" },
-                    contentScale = androidx.compose.ui.layout.ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 6.dp, bottom = 6.dp)
-                        .background(scheme.surfaceContainerHigh, MochiTheme.shapes.medium)
-                        .clickable { runCatching { uriHandler.openUri(block.url) } }
-                        .padding(6.dp)
-                        .heightIn(max = 320.dp),
-                )
+                is MdBlock.Image -> {
+                    val url = resolveImageUrl(block.url)
+                    coil3.compose.AsyncImage(
+                        model = url,
+                        contentDescription = block.alt.ifBlank { "module image" },
+                        contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp, bottom = 6.dp)
+                            .background(scheme.surfaceContainerHigh, MochiTheme.shapes.medium)
+                            .clickable { runCatching { uriHandler.openUri(url) } }
+                            .padding(6.dp)
+                            .heightIn(max = 320.dp),
+                    )
+                }
 
                 is MdBlock.Code -> MdText(
                     AnnotatedString(block.text),

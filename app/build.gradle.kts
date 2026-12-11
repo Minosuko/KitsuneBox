@@ -22,8 +22,8 @@ android {
         applicationId = "com.minosuko.kitsunebox"
         minSdk = 29
         targetSdk = 36
-        versionCode = 11
-        versionName = "3.1.0"
+        versionCode = 12
+        versionName = "3.1.1"
     }
 
     signingConfigs {

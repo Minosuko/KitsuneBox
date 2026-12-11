@@ -18,16 +18,12 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.minosuko.kitsunebox.AppState
 import com.minosuko.kitsunebox.AppViewModel
 import com.minosuko.kitsunebox.data.GreenRating
 import com.minosuko.kitsunebox.data.KeyboxItem
 import com.minosuko.kitsunebox.data.KeyboxRepository
-import com.minosuko.kitsunebox.data.KeyboxStatus
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.delay
 import ui.feice.mochi.basic.MochiActivityIndicator
@@ -45,12 +41,15 @@ import ui.feice.mochi.basic.Text
 import ui.feice.mochi.icons.MochiIonicon
 import ui.feice.mochi.list.MochiListButton
 import ui.feice.mochi.list.MochiListCard
+import ui.feice.mochi.list.MochiListDefaults
 import ui.feice.mochi.list.MochiListRow
 import ui.feice.mochi.list.mochiListSection
 import ui.feice.mochi.navigation.MochiLazyLargeTitleScaffold
 import com.minosuko.kitsunebox.i18n.tr
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.list.rows
+import ui.feice.mochi.theme.MochiMaterials
+import ui.feice.mochi.theme.MochiMaterialsScope
 import ui.feice.mochi.theme.MochiTheme
 import ui.feice.mochi.basic.Text
 
@@ -106,9 +105,10 @@ fun KeysScreen(
         refreshing = state.keysLoading,
         onRefresh = { viewModel.refreshKeys() },
     ) {
-    val glassColors = glassListColors()
-MochiLazyLargeTitleScaffold(
-        title = tr("Keybox"),
+        val glassColors = glassListColors()
+        val cardCorner = MochiListDefaults.SectionCorner
+        MochiLazyLargeTitleScaffold(
+            title = tr("Keybox"),
         subtitle = if (state.keysLoading) {
             val percent = (state.refreshDone * 100) / state.refreshTotal.coerceAtLeast(1)
             tr("Refreshing {0}% · {1}/{2} sources", percent, state.refreshDone, state.refreshTotal)
@@ -155,22 +155,31 @@ MochiLazyLargeTitleScaffold(
         }
 
         item(key = "search") {
-            MochiSearchBar(
-                query = query,
-                onQueryChange = { query = it },
-                placeholder = tr("Search file name, SHA-256 or features"),
-                modifier = Modifier.fillMaxWidth(),
-            )
+            // MochiSearchBar asks the mochi glass engine for a real backdrop-sampling field. That
+            // surface renders wrong (and is the known GPU crash path on Adreno 6xx), so the field
+            // is pinned to the plain translucent capsule here; the page keeps the app's own
+            // self-drawn glass look instead.
+            MochiMaterialsScope(MochiMaterials()) {
+                MochiSearchBar(
+                    query = query,
+                    onQueryChange = { query = it },
+                    placeholder = tr("Search file name, SHA-256 or features"),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
 
         val hasFailure = state.sources.any { it.error != null }
         if (hasFailure && !state.keysLoading) {
             item(key = "retry") {
-                MochiListCard(colors = glassListColors()) {
+                MochiListCard(
+                    modifier = Modifier.liquidGlassSheen(cardCorner),
+                    colors = glassColors,
+                ) {
                     MochiListButton(
                         text = tr("Retry failed sources"),
                         onClick = { viewModel.loadKeys() },
-                        colors = glassListColors(),
+                        colors = glassColors,
                     )
                 }
             }
@@ -178,7 +187,10 @@ MochiLazyLargeTitleScaffold(
 
         if (state.keysLoading && !state.keysLoadedOnce) {
             item(key = "loading") {
-                MochiListCard(colors = glassListColors()) {
+                MochiListCard(
+                    modifier = Modifier.liquidGlassSheen(cardCorner),
+                    colors = glassColors,
+                ) {
                     // Skeleton rows are quieter than a spinner plus a line of text, and they do not
                     // look like results that have already arrived.
                     Column(Modifier.fillMaxWidth().padding(18.dp)) {
@@ -199,7 +211,10 @@ MochiLazyLargeTitleScaffold(
         val install = state.install
         if (install != null) {
             item(key = "install") {
-                MochiListCard(colors = glassListColors()) {
+                MochiListCard(
+                    modifier = Modifier.liquidGlassSheen(cardCorner),
+                    colors = glassColors,
+                ) {
                     Column(
                         Modifier
                             .fillMaxWidth()
@@ -295,22 +310,10 @@ MochiLazyLargeTitleScaffold(
                     }
                 } else {
                     rows(visibleRows, key = { it.uid }) { item ->
-                        // Colors must be resolved in a Composable context first: drawWithContent's
-                        // lambda is not @Composable.
-                        val barColor = statusBarColor(item)
                         Column(Modifier.fillMaxWidth()) {
                             MochiListRow(
                                 title = item.name,
                                 subtitle = subtitleOf(item),
-                                modifier = Modifier.drawWithContent {
-                                    drawContent()
-                                    // 3dp status bar on the left edge: quieter than a colored pill,
-                                    // and much easier to scan at a glance.
-                                    drawRect(
-                                        color = barColor,
-                                        size = Size(3.dp.toPx(), size.height),
-                                    )
-                                },
                                 leading = { MochiIonicon("key") },
                                 status = {
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -371,18 +374,6 @@ private fun subtitleOf(item: KeyboxItem): String {
     val updated = item.updatedAt?.let { tr("{0} update(s)", formatDateTime(it)) } ?: tr("Update time unknown")
     val expires = item.expiresAt?.let { tr("Expires {0}", formatDate(it)) }
     return if (expires != null) "$updated${tr(",")}$expires" else updated
-}
-
-/** Status bar color: revoked/expired use the error color, usable the primary color, unknown outline. */
-@Composable
-private fun statusBarColor(item: KeyboxItem): Color {
-    val scheme = MochiTheme.colorScheme
-    return when (item.status) {
-        KeyboxStatus.REVOKED -> scheme.error
-        KeyboxStatus.EXPIRED -> scheme.error.copy(alpha = 0.65f)
-        KeyboxStatus.USABLE -> scheme.primary
-        else -> scheme.outline.copy(alpha = 0.45f)
-    }
 }
 
 private fun describe(item: KeyboxItem): String {
