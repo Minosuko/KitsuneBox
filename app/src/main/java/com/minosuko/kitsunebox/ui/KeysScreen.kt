@@ -14,9 +14,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.minosuko.kitsunebox.AppState
 import com.minosuko.kitsunebox.AppViewModel
@@ -25,6 +29,7 @@ import com.minosuko.kitsunebox.data.KeyboxItem
 import com.minosuko.kitsunebox.data.KeyboxRepository
 import com.minosuko.kitsunebox.data.KeyboxStatus
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.coroutines.delay
 import ui.feice.mochi.basic.MochiActivityIndicator
 import ui.feice.mochi.basic.MochiBarGroup
 import ui.feice.mochi.basic.MochiBarGroupItem
@@ -32,7 +37,10 @@ import ui.feice.mochi.basic.MochiButton
 import ui.feice.mochi.basic.MochiDialog
 import ui.feice.mochi.basic.MochiDialogAction
 import ui.feice.mochi.basic.MochiDialogActionRole
+import ui.feice.mochi.basic.MochiEmptyState
+import ui.feice.mochi.basic.MochiSearchBar
 import ui.feice.mochi.basic.MochiSegmentedControl
+import ui.feice.mochi.basic.MochiSkeleton
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.icons.MochiIonicon
 import ui.feice.mochi.list.MochiListButton
@@ -63,6 +71,16 @@ fun KeysScreen(
     var selected by remember { mutableStateOf<KeyboxItem?>(null) }
     var lastShown by remember { mutableStateOf<KeyboxItem?>(null) }
     if (selected != null) lastShown = selected
+
+    var query by remember { mutableStateOf("") }
+    // One seconds-level clock for the whole page, shared by the expiry gauges so every row does
+    // not start its own timer.
+    val nowMs by produceState(System.currentTimeMillis()) {
+        while (true) {
+            delay(1_000)
+            value = System.currentTimeMillis()
+        }
+    }
 
     // Local import: pick an xml, which also goes to the preview page first rather than writing directly.
     val importLauncher = rememberLauncherForActivityResult(
@@ -136,6 +154,15 @@ MochiLazyLargeTitleScaffold(
             )
         }
 
+        item(key = "search") {
+            MochiSearchBar(
+                query = query,
+                onQueryChange = { query = it },
+                placeholder = tr("Search file name, SHA-256 or features"),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
         val hasFailure = state.sources.any { it.error != null }
         if (hasFailure && !state.keysLoading) {
             item(key = "retry") {
@@ -152,7 +179,19 @@ MochiLazyLargeTitleScaffold(
         if (state.keysLoading && !state.keysLoadedOnce) {
             item(key = "loading") {
                 MochiListCard(colors = glassListColors()) {
-                    MochiListRow(tr("Fetching keybox list"), subtitle = tr("Requesting evoker.qzz.io and keybox.kowx712.cc together"), loading = true)
+                    // Skeleton rows are quieter than a spinner plus a line of text, and they do not
+                    // look like results that have already arrived.
+                    Column(Modifier.fillMaxWidth().padding(18.dp)) {
+                        repeat(3) { index ->
+                            MochiSkeleton(
+                                loading = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp),
+                            ) { }
+                            if (index < 2) Spacer(Modifier.height(12.dp))
+                        }
+                    }
                 }
             }
         }
@@ -195,9 +234,17 @@ MochiLazyLargeTitleScaffold(
         }
 
         state.sources.forEach { source ->
+            val q = query.trim()
             val visibleRows = allItems
                 .filter { it.sourceId == source.sourceId }
                 .filter { state.showArchived || it.usable }
+                .filter {
+                    q.isBlank() ||
+                        it.name.contains(q, ignoreCase = true) ||
+                        it.uid.contains(q, ignoreCase = true) ||
+                        it.sha256.orEmpty().contains(q, ignoreCase = true) ||
+                        it.detail.contains(q, ignoreCase = true)
+                }
                 .sortedWith(compareByDescending<KeyboxItem> { it.usable }.thenByDescending { it.updatedAt ?: 0L })
 
             mochiListSection(colors = glassColors, 
@@ -219,25 +266,70 @@ MochiLazyLargeTitleScaffold(
                     }
                 } else if (visibleRows.isEmpty()) {
                     row(key = "empty") {
-                        MochiListRow(
-                            title = if (state.showArchived) tr("No entries") else tr("No usable keyboxes"),
-                            subtitle = if (state.showArchived) null else tr("Switch to \"All\" to view expired and revoked archives"),
+                        MochiEmptyState(
+                            title = when {
+                                q.isNotBlank() -> tr("No matching keyboxes")
+                                state.showArchived -> tr("No entries")
+                                else -> tr("No usable keyboxes")
+                            },
+                            message = when {
+                                q.isNotBlank() -> tr("Try another keyword, or clear the search")
+                                state.showArchived -> tr("This source returned no entries this time")
+                                else -> tr("Switch to \"All\" to view expired and revoked archives")
+                            },
+                            icon = { MochiIonicon("key") },
+                            action = {
+                                if (q.isNotBlank()) {
+                                    MochiButton(
+                                        onClick = { query = "" },
+                                        style = MochiButtonStyle.Tonal,
+                                    ) { Text(tr("Clear search")) }
+                                } else {
+                                    MochiButton(
+                                        onClick = { viewModel.loadKeys() },
+                                        style = MochiButtonStyle.Tonal,
+                                    ) { Text(tr("Fetch again")) }
+                                }
+                            },
                         )
                     }
                 } else {
                     rows(visibleRows, key = { it.uid }) { item ->
-                        MochiListRow(
-                            title = item.name,
-                            subtitle = subtitleOf(item),
-                            leading = { MochiIonicon("key") },
-                            status = {
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    if (showGreenBadge) GreenChip(item.green)
-                                    StatusChip(item)
-                                }
-                            },
-                            onClick = { selected = item },
-                        )
+                        // Colors must be resolved in a Composable context first: drawWithContent's
+                        // lambda is not @Composable.
+                        val barColor = statusBarColor(item)
+                        Column(Modifier.fillMaxWidth()) {
+                            MochiListRow(
+                                title = item.name,
+                                subtitle = subtitleOf(item),
+                                modifier = Modifier.drawWithContent {
+                                    drawContent()
+                                    // 3dp status bar on the left edge: quieter than a colored pill,
+                                    // and much easier to scan at a glance.
+                                    drawRect(
+                                        color = barColor,
+                                        size = Size(3.dp.toPx(), size.height),
+                                    )
+                                },
+                                leading = { MochiIonicon("key") },
+                                status = {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        if (showGreenBadge) GreenChip(item.green)
+                                        StatusChip(item)
+                                    }
+                                },
+                                onClick = { selected = item },
+                            )
+                            item.expiresAt?.let { expiry ->
+                                ExpiryGauge(
+                                    expiresAt = expiry,
+                                    nowMs = nowMs,
+                                    modifier = Modifier
+                                        .padding(horizontal = 18.dp)
+                                        .padding(bottom = 12.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -279,6 +371,18 @@ private fun subtitleOf(item: KeyboxItem): String {
     val updated = item.updatedAt?.let { tr("{0} update(s)", formatDateTime(it)) } ?: tr("Update time unknown")
     val expires = item.expiresAt?.let { tr("Expires {0}", formatDate(it)) }
     return if (expires != null) "$updated${tr(",")}$expires" else updated
+}
+
+/** Status bar color: revoked/expired use the error color, usable the primary color, unknown outline. */
+@Composable
+private fun statusBarColor(item: KeyboxItem): Color {
+    val scheme = MochiTheme.colorScheme
+    return when (item.status) {
+        KeyboxStatus.REVOKED -> scheme.error
+        KeyboxStatus.EXPIRED -> scheme.error.copy(alpha = 0.65f)
+        KeyboxStatus.USABLE -> scheme.primary
+        else -> scheme.outline.copy(alpha = 0.45f)
+    }
 }
 
 private fun describe(item: KeyboxItem): String {

@@ -398,7 +398,7 @@ fun SettingsScreen(
         mochiListSection(colors = glassColors,
             key = "attestation",
             header = tr("Key Check"),
-            footer = tr("Use Android's official key attestation: generate a one-time key, validate the certificate chain to a Google attestation root, and check the revocation list. No Root required."),
+            footer = tr("No Root required · revocation list fetched online"),
         ) {
             row(key = "details") {
                 MochiListRow(

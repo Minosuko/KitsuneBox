@@ -19,7 +19,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -29,6 +31,8 @@ import androidx.compose.ui.unit.dp
 import com.minosuko.kitsunebox.AppState
 import com.minosuko.kitsunebox.AppViewModel
 import com.minosuko.kitsunebox.core.AttestationVerdict
+import com.minosuko.kitsunebox.core.DiagLog
+import kotlinx.coroutines.delay
 import ui.feice.mochi.basic.MochiBarGroup
 import ui.feice.mochi.basic.MochiBarGroupItem
 import ui.feice.mochi.basic.MochiButton
@@ -162,6 +166,35 @@ fun HomeScreen(
             }
         }
 
+        // Remaining lifetime of the current keybox: seconds-level countdown plus a gradient bar,
+        // which is far easier to read than a plain expiry date.
+        state.currentMeta?.earliestExpiry?.let { expiry ->
+            item(key = "keybox-expiry") {
+                val now by produceState(System.currentTimeMillis()) {
+                    while (true) {
+                        delay(1_000)
+                        value = System.currentTimeMillis()
+                    }
+                }
+                MochiListCard(colors = glassListColors()) {
+                    Column {
+                        MochiListRow(
+                            title = tr("Current keybox"),
+                            subtitle = tr("Expires {0}", formatDate(expiry)),
+                            leading = { MochiIonicon("time") },
+                        )
+                        ExpiryGauge(
+                            expiresAt = expiry,
+                            nowMs = now,
+                            modifier = Modifier
+                                .padding(horizontal = 18.dp)
+                                .padding(bottom = 14.dp),
+                        )
+                    }
+                }
+            }
+        }
+
         // Module-update notification (full-width card): placed right below the Root permission card. Always visible; tap to open the update page.
         val updates = state.moduleUpdates
         val availableUpdates = updates.items.count { it.hasUpdate }
@@ -228,7 +261,12 @@ fun HomeScreen(
                 HomeGridCard(
                     modifier = Modifier.weight(1f),
                     title = tr("Key Check"),
-                    summary = tr("Official key attestation · No Root required"),
+                    summary = when {
+                        state.attestationRunning -> tr("Checking…")
+                        attestation == null -> tr("Not checked · tap to start")
+                        attestation.valid -> tr("Last check valid")
+                        else -> tr("Last check failed")
+                    },
                     icon = "shield-checkmark",
                     iconContainer = scheme.primaryContainer,
                     iconContent = scheme.onPrimaryContainer,
@@ -273,6 +311,8 @@ fun HomeScreen(
         }
 
         item(key = "grid-3") {
+            val dexoptUi = state.dexopt
+            val savedJob = dexoptUi.savedJob
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -280,7 +320,15 @@ fun HomeScreen(
                 HomeGridCard(
                     modifier = Modifier.weight(1f),
                     title = tr("dex2oat Compile"),
-                    summary = tr("App compilation · modes and threads"),
+                    summary = when {
+                        dexoptUi.runtime.running ->
+                            tr("Compiling {0}/{1}", dexoptUi.runtime.done, dexoptUi.runtime.total)
+                        savedJob?.finished == true ->
+                            tr("Last run succeeded {0} · failed {1}", savedJob.done.size, savedJob.failed.size)
+                        savedJob != null ->
+                            tr("Last run incomplete · {0} remaining", savedJob.remaining().size)
+                        else -> tr("Not compiled · tap to start")
+                    },
                     icon = "flash",
                     iconContainer = scheme.primaryContainer,
                     iconContent = scheme.onPrimaryContainer,
@@ -290,7 +338,7 @@ fun HomeScreen(
                 HomeGridCard(
                     modifier = Modifier.weight(1f),
                     title = tr("Diagnostics"),
-                    summary = tr("Runtime logs, crash reports, and copy"),
+                    summary = tr("{0} log entries", DiagLog.entries.collectAsState().value.size),
                     icon = "document-text",
                     iconContainer = scheme.primaryContainer,
                     iconContent = scheme.onPrimaryContainer,

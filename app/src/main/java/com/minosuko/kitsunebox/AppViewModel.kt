@@ -242,7 +242,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val MODULE_DOWNLOAD_MAX_BYTES = 256L * 1024 * 1024
 
     /** Minimum attestation spinner duration; an instant verdict otherwise reads as a glitch. */
-    private val MIN_ATTEST_SPIN_MS = 1_200L
+    private val MIN_ATTEST_SPIN_MS = 800L
 
     private val settingsStore = SettingsStore(application)
 

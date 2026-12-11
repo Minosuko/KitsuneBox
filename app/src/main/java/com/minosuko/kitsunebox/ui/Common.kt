@@ -11,6 +11,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
@@ -30,6 +32,7 @@ import androidx.compose.foundation.border
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -303,10 +306,66 @@ fun shortPath(path: String, max: Int = 38): String =
     if (path.length <= max) path else "…" + path.takeLast(max - 1)
 
 fun formatBytes(bytes: Long?): String {
-    if (bytes == null || bytes <= 0) return "—"
+    if (bytes == null || bytes <= 0) return "-"
     return when {
         bytes < 1024 -> "${bytes}B"
         bytes < 1024 * 1024 -> String.format(Locale.US, "%.1fKB", bytes / 1024.0)
         else -> String.format(Locale.US, "%.1fMB", bytes / (1024.0 * 1024.0))
+    }
+}
+
+/**
+ * Expiry timeline: a gradient remaining bar plus a seconds-level countdown.
+ *
+ * A full bar is 30 days; under 14 days turns orange, under 7 days turns red, and once expired the
+ * whole bar uses the error color and shows "Expired". MochiLinearGauge is not used because it
+ * forces the integer value on screen, which is meaningless for a countdown.
+ */
+@Composable
+fun ExpiryGauge(expiresAt: Long, nowMs: Long, modifier: Modifier = Modifier) {
+    val remaining = expiresAt - nowMs
+    val expired = remaining <= 0
+    val days = (remaining / 86_400_000L).coerceAtLeast(0)
+    val hours = ((remaining % 86_400_000L) / 3_600_000L).coerceAtLeast(0)
+    val minutes = ((remaining % 3_600_000L) / 60_000L).coerceAtLeast(0)
+    val seconds = ((remaining % 60_000L) / 1_000L).coerceAtLeast(0)
+    val fraction = (remaining.toFloat() / (30f * 86_400_000f)).coerceIn(0f, 1f)
+    val scheme = MochiTheme.colorScheme
+    val color = when {
+        expired -> scheme.error
+        remaining < 7L * 86_400_000L -> scheme.error
+        remaining < 14L * 86_400_000L -> Color(0xFFE8A33D)
+        else -> scheme.primary
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = modifier) {
+        Box(
+            Modifier
+                .weight(1f)
+                .height(6.dp)
+                .clip(RoundedCornerShape(3.dp))
+                .background(scheme.surfaceVariant),
+        ) {
+            Box(
+                Modifier
+                    .fillMaxWidth(fraction)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(color.copy(alpha = 0.55f), color),
+                        ),
+                    ),
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = if (expired) {
+                tr("Expired")
+            } else {
+                tr("Remaining {0}d {1}", days, String.format(Locale.US, "%02d:%02d:%02d", hours, minutes, seconds))
+            },
+            style = MochiTheme.textStyles.footnote,
+            color = color,
+        )
     }
 }

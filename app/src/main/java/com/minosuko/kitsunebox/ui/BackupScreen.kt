@@ -27,6 +27,8 @@ import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.icons.MochiIonicon
 import ui.feice.mochi.list.MochiListButton
 import ui.feice.mochi.list.MochiListRow
+import ui.feice.mochi.list.MochiSwipeAction
+import ui.feice.mochi.list.MochiSwipeRow
 import ui.feice.mochi.list.mochiListSection
 import ui.feice.mochi.navigation.MochiLazyLargeTitleScaffold
 import com.minosuko.kitsunebox.i18n.tr
@@ -137,34 +139,58 @@ MochiLazyLargeTitleScaffold(
                 footer = tr("Tap an entry for details; restoring backs up the current file once more, then writes and verifies by reading back."),
             ) {
                 rows(entries, key = { it.path }) { entry ->
-                    MochiListRow(
-                        title = entry.fileName,
-                        subtitle = buildString {
-                            append(formatDateTime(entry.timestamp))
-                            append(" · ")
-                            append(formatBytes(entry.size))
-                            if (entry.timeSource == BackupTimeSource.STAT) append(tr(" · time taken from file attributes"))
-                            append("\nSHA-256 ")
-                            append(entry.sha256.take(16))
-                            append("…")
-                            entry.meta?.let { meta ->
-                                append(tr(" · {0} certificates", meta.certificateCount))
-                                meta.earliestExpiry?.let { append(tr(" · expires {0}", formatDate(it))) }
-                            }
-                        },
-                        leading = { MochiIonicon("archive") },
-                        status = {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                if (entry.valid) {
-                                    StatusPill(tr("Structure valid"), MochiTheme.colorScheme.primaryContainer, MochiTheme.colorScheme.onPrimaryContainer)
-                                } else {
-                                    StatusPill(tr("Structure invalid"), MochiTheme.colorScheme.errorContainer, MochiTheme.colorScheme.onErrorContainer)
+                    // Swipe left reveals actions (iOS list habit): delete on the outside, restore
+                    // further in. Delete only opens the confirmation and does not pre-remove the row;
+                    // refreshBackups() removes it after confirmation.
+                    MochiSwipeRow(
+                        actions = persistentListOf(
+                            MochiSwipeAction(
+                                label = tr("Delete"),
+                                color = MochiTheme.colorScheme.error,
+                                icon = { tint -> MochiIonicon("trash", tint = tint) },
+                                // Do not use removesRow: it slides the row out and collapses its height
+                                // before the confirmation dialog appears, so tapping Cancel cannot bring
+                                // the row back without leaving and reopening the page. Let
+                                // refreshBackups() remove it after confirmation instead.
+                                onClick = { pendingDelete = listOf(entry) },
+                            ),
+                            MochiSwipeAction(
+                                label = tr("Restore"),
+                                color = MochiTheme.colorScheme.primary,
+                                icon = { tint -> MochiIonicon("refresh", tint = tint) },
+                                onClick = { pendingRestore = entry },
+                            ),
+                        ),
+                    ) {
+                        MochiListRow(
+                            title = entry.fileName,
+                            subtitle = buildString {
+                                append(formatDateTime(entry.timestamp))
+                                append(" · ")
+                                append(formatBytes(entry.size))
+                                if (entry.timeSource == BackupTimeSource.STAT) append(tr(" · time taken from file attributes"))
+                                append("\nSHA-256 ")
+                                append(entry.sha256.take(16))
+                                append("…")
+                                entry.meta?.let { meta ->
+                                    append(tr(" · {0} certificates", meta.certificateCount))
+                                    meta.earliestExpiry?.let { append(tr(" · expires {0}", formatDate(it))) }
                                 }
-                            }
-                        },
-                        chevron = true,
-                        onClick = { selected = entry },
-                    )
+                            },
+                            leading = { MochiIonicon("archive") },
+                            status = {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (entry.valid) {
+                                        StatusPill(tr("Structure valid"), MochiTheme.colorScheme.primaryContainer, MochiTheme.colorScheme.onPrimaryContainer)
+                                    } else {
+                                        StatusPill(tr("Structure invalid"), MochiTheme.colorScheme.errorContainer, MochiTheme.colorScheme.onErrorContainer)
+                                    }
+                                }
+                            },
+                            chevron = true,
+                            onClick = { selected = entry },
+                        )
+                    }
                 }
             }
 

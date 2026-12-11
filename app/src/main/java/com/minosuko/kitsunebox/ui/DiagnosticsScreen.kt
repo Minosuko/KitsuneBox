@@ -164,7 +164,7 @@ MochiLazyCompactTitleScaffold(
             },
         ) {
             if (log.isEmpty()) {
-                row(key = "empty") { MochiListRow(tr("No logs")) }
+                row(key = "empty") { MochiListRow(tr("No logs yet"), subtitle = tr("Actions will leave records here")) }
             } else {
                 rows(count = visibleLog.size, key = { index -> index }) { index ->
                     val entry = visibleLog[index]

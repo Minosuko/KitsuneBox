@@ -11,17 +11,21 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -32,6 +36,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -465,7 +470,14 @@ private fun LazyListScope.runningItem(runtime: com.minosuko.kitsunebox.core.Dexo
                 MochiButton(onClick = onPause, style = MochiButtonStyle.Tonal) { Text(tr("Pause")) }
             }
             Spacer(Modifier.height(10.dp))
-            KitsuneProgressBar(animated)
+            // Segmented progress: compiled uses the primary color, failed uses the error color and
+            // the rest stays on the track color, which carries more information than a solid bar.
+            val barTotal = runtime.total.coerceAtLeast(1)
+            SegmentedProgress(
+                done = (runtime.done.toFloat() / barTotal).coerceIn(0f, 1f),
+                failed = (runtime.failed.toFloat() / barTotal).coerceIn(0f, 1f),
+                modifier = Modifier.fillMaxWidth(),
+            )
             runtime.currentPackage?.let {
                 Text(
                     it,
@@ -560,3 +572,24 @@ private val DexoptThreads.iconName: String
 
 private fun threadLabel(threads: Int): String =
     DexoptThreads.entries.firstOrNull { it.value == threads }?.label ?: tr("System default")
+
+/**
+ * Three-segment progress bar: compiled (primary) / failed (error) / remaining (track color).
+ * The theme's progress bar is single-color, so this is assembled manually to show at a glance how
+ * much of the work failed.
+ */
+@Composable
+private fun SegmentedProgress(done: Float, failed: Float, modifier: Modifier = Modifier) {
+    val scheme = MochiTheme.colorScheme
+    val remain = (1f - done - failed).coerceAtLeast(0f)
+    Row(
+        modifier
+            .height(8.dp)
+            .clip(RoundedCornerShape(4.dp))
+            .background(scheme.surfaceVariant),
+    ) {
+        if (done > 0f) Box(Modifier.weight(done).fillMaxHeight().background(scheme.primary))
+        if (failed > 0f) Box(Modifier.weight(failed).fillMaxHeight().background(scheme.error))
+        if (remain > 0f) Box(Modifier.weight(remain).fillMaxHeight())
+    }
+}
