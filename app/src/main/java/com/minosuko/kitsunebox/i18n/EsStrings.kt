@@ -1046,5 +1046,6 @@ internal object EsStrings {
         "Search file name, SHA-256 or features" to "Buscar nombre de archivo, SHA-256 o características",
         "This source returned no entries this time" to "Esta fuente no devolvió entradas esta vez",
         "Try another keyword, or clear the search" to "Prueba otra palabra clave o borra la búsqueda",
+        "The Keystore refused to sign an attestation certificate: {0}. Ordinary keys can still be created, so the attestation key is missing, revoked, or blocked by the ROM or a keybox module." to "El Keystore rechazó firmar un certificado de attestation: {0}. Las claves normales todavía se pueden crear, así que la clave de attestation falta, fue revocada o está bloqueada por la ROM o un módulo keybox.",
     )
 }

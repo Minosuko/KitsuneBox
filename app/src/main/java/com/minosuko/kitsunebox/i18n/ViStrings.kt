@@ -1046,5 +1046,6 @@ internal object ViStrings {
         "Search file name, SHA-256 or features" to "Tìm tên tệp, SHA-256 hoặc đặc điểm",
         "This source returned no entries this time" to "Nguồn này lần này không trả về mục nào",
         "Try another keyword, or clear the search" to "Thử từ khóa khác, hoặc xóa tìm kiếm",
+        "The Keystore refused to sign an attestation certificate: {0}. Ordinary keys can still be created, so the attestation key is missing, revoked, or blocked by the ROM or a keybox module." to "Keystore đã từ chối ký chứng chỉ xác thực: {0}. Khóa thông thường vẫn tạo được, nghĩa là khóa xác thực bị thiếu, bị thu hồi, hoặc bị ROM hay module keybox chặn.",
     )
 }

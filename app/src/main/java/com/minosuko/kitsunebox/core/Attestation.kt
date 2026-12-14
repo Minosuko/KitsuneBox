@@ -210,7 +210,17 @@ object AttestationChecker {
         val alias = "kitsunebox_attest_$checkedAt"
 
         val chain: List<X509Certificate> = try {
-            generateChain(context, keyStore, alias, challenge, preferStrongBox = true)
+            generateChain(context, alias, challenge, preferStrongBox = true)
+        } catch (t: AttestationKeyUnavailableException) {
+            val reason = brief(t.cause ?: t)
+            DiagLog.error("attest", tr("Failed to generate attestation key"), t.cause ?: t)
+            return errorResult(
+                tr("Unable to attest"),
+                tr(
+                    "The Keystore refused to sign an attestation certificate: {0}. Ordinary keys can still be created, so the attestation key is missing, revoked, or blocked by the ROM or a keybox module.",
+                    reason,
+                ),
+            )
         } catch (t: Throwable) {
             DiagLog.error("attest", tr("Failed to generate attestation key"), t)
             return errorResult(
@@ -353,14 +363,25 @@ object AttestationChecker {
     // ---------------------------------------------------------------- Key generation
 
     /**
-     * Matches the reference implementation: EC P-256, SIGN|VERIFY, SHA-256, challenge uses the current time string.
+     * Thrown when the Keystore can create ordinary keys but refuses to sign an attestation
+     * certificate. That points at the device's attestation (KeyMint/RKP) key or at a keybox module
+     * interposing the Keystore, not at a broken Keystore.
+     */
+    private class AttestationKeyUnavailableException(cause: Throwable?) :
+        Exception("Keystore refused the attestation certificate", cause)
+
+    /**
+     * Matches the reference implementation: EC P-256, SIGN, SHA-256, challenge uses the current time string.
      * Device-property attestation and StrongBox are both "use-if-available" capabilities: some devices (e.g. emulators) directly report
      * CANNOT_ATTEST_IDS, so it retries degrading level by level to avoid failing the whole check.
+     *
+     * Every attempt gets a fresh alias and a fresh AndroidKeyStore handle. On some ROMs a rejected
+     * StrongBox request leaves the reused handle answering "Failed to generate key pair" for the
+     * following TEE requests as well, so the check failed even though the TEE could attest fine.
      */
     private fun generateChain(
         context: Context,
-        keyStore: KeyStore,
-        alias: String,
+        baseAlias: String,
         challenge: String,
         preferStrongBox: Boolean,
     ): List<X509Certificate> {
@@ -372,34 +393,44 @@ object AttestationChecker {
                 pm.hasSystemFeature("android.software.device_id_attestation")
             }.getOrDefault(false)
 
-        fun build(strongBox: Boolean, includeProps: Boolean) = KeyGenParameterSpec.Builder(
-            alias,
-            KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY,
-        )
-            .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-            .setDigests(KeyProperties.DIGEST_SHA256)
-            .setAttestationChallenge(challenge.toByteArray())
-            .apply {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && strongBox) {
-                    setIsStrongBoxBacked(true)
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && includeProps) {
-                    runCatching { setDevicePropertiesAttestationIncluded(true) }
-                }
-            }
-            .build()
-
-        fun generate(strongBox: Boolean, includeProps: Boolean): List<X509Certificate>? {
-            runCatching { keyStore.deleteEntry(alias) }
-            val generator = KeyPairGenerator.getInstance(
-                KeyProperties.KEY_ALGORITHM_EC,
-                "AndroidKeyStore",
+        fun build(alias: String, strongBox: Boolean, includeProps: Boolean, attested: Boolean) =
+            KeyGenParameterSpec.Builder(
+                alias,
+                KeyProperties.PURPOSE_SIGN,
             )
-            generator.initialize(build(strongBox, includeProps))
-            generator.generateKeyPair()
-            val chain = (keyStore.getCertificateChain(alias) ?: emptyArray())
-                .filterIsInstance<X509Certificate>()
-            return chain.ifEmpty { null }
+                .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+                .setDigests(KeyProperties.DIGEST_SHA256)
+                .apply {
+                    if (attested) setAttestationChallenge(challenge.toByteArray())
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && strongBox) {
+                        setIsStrongBoxBacked(true)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && includeProps) {
+                        runCatching { setDevicePropertiesAttestationIncluded(true) }
+                    }
+                }
+                .build()
+
+        fun generate(
+            alias: String,
+            strongBox: Boolean,
+            includeProps: Boolean,
+            attested: Boolean,
+        ): List<X509Certificate> {
+            val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            runCatching { store.deleteEntry(alias) }
+            try {
+                val generator = KeyPairGenerator.getInstance(
+                    KeyProperties.KEY_ALGORITHM_EC,
+                    "AndroidKeyStore",
+                )
+                generator.initialize(build(alias, strongBox, includeProps, attested))
+                generator.generateKeyPair()
+                return (store.getCertificateChain(alias) ?: emptyArray())
+                    .filterIsInstance<X509Certificate>()
+            } finally {
+                runCatching { store.deleteEntry(alias) }
+            }
         }
 
         val attempts = buildList {
@@ -412,18 +443,31 @@ object AttestationChecker {
         }
 
         var lastError: Throwable? = null
-        for ((strongBox, includeProps) in attempts) {
-            val chain = runCatching { generate(strongBox, includeProps) }
+        attempts.forEachIndexed { index, (strongBox, includeProps) ->
+            val alias = "${baseAlias}_$index"
+            val chain = runCatching { generate(alias, strongBox, includeProps, attested = true) }
                 .onFailure {
                     lastError = it
                     DiagLog.warn(
                         "attest",
-                        tr("Generation failed. StrongBox={0}, device properties={1}: {2}", strongBox, includeProps, it.message),
+                        tr("Generation failed. StrongBox={0}, device properties={1}: {2}", strongBox, includeProps, brief(it)),
                     )
                 }
                 .getOrNull()
-            if (chain != null) return chain
+            if (!chain.isNullOrEmpty()) return chain
         }
+
+        // Every attested attempt was rejected. Create one plain key to separate "this device
+        // cannot attest" from "the Keystore is broken": if the plain key works, only the
+        // attestation certificate is being refused (missing/revoked KeyMint key, exhausted RKP
+        // pool, or an installed keybox that cannot sign attestations). The plain key is deleted
+        // again inside generate(), so nothing leaks.
+        val plainKeyWorks = runCatching {
+            generate("${baseAlias}_probe", strongBox = false, includeProps = false, attested = false)
+                .isNotEmpty()
+        }.getOrDefault(false)
+        if (plainKeyWorks) throw AttestationKeyUnavailableException(lastError)
+
         lastError?.let { throw it }
         return emptyList()
     }
@@ -740,8 +784,25 @@ object AttestationChecker {
         error = message,
     )
 
-    private fun brief(t: Throwable): String =
-        tr("{0}: {1}", t.javaClass.simpleName, t.message ?: tr("Unknown error"))
+    /**
+     * Short description of an exception including its cause chain. The Keystore hides the actual
+     * KeyMint error (e.g. -49 or "attestation keys unavailable") in the cause, so reporting only
+     * the top-level "ProviderException: Failed to generate key pair" told the user nothing.
+     */
+    private fun brief(t: Throwable): String {
+        val parts = mutableListOf<String>()
+        var cause: Throwable? = t
+        var depth = 0
+        while (cause != null && depth < 4) {
+            val name = cause.javaClass.simpleName
+            val message = cause.message?.trim()?.takeIf { it.isNotEmpty() }
+            parts += if (message == null) name else "$name: $message"
+            cause = cause.cause
+            depth++
+        }
+        val text = parts.distinct().joinToString(" <- ")
+        return if (text.length <= 320) text else text.take(317) + "..."
+    }
 
     private fun hex(bytes: ByteArray): String =
         bytes.joinToString("") { "%02x".format(it) }

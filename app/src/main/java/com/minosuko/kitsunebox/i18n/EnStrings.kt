@@ -1048,5 +1048,6 @@ internal object EnStrings {
         "Search file name, SHA-256 or features" to "Search file name, SHA-256 or features",
         "This source returned no entries this time" to "This source returned no entries this time",
         "Try another keyword, or clear the search" to "Try another keyword, or clear the search",
+        "The Keystore refused to sign an attestation certificate: {0}. Ordinary keys can still be created, so the attestation key is missing, revoked, or blocked by the ROM or a keybox module." to "The Keystore refused to sign an attestation certificate: {0}. Ordinary keys can still be created, so the attestation key is missing, revoked, or blocked by the ROM or a keybox module.",
     )
 }

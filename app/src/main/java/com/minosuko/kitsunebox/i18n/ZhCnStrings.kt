@@ -1040,5 +1040,6 @@ internal object ZhCnStrings {
         "Search file name, SHA-256 or features" to "搜索文件名、SHA-256 或特征",
         "This source returned no entries this time" to "该来源这次没有返回任何条目",
         "Try another keyword, or clear the search" to "换个关键词试试，或清除搜索",
+        "The Keystore refused to sign an attestation certificate: {0}. Ordinary keys can still be created, so the attestation key is missing, revoked, or blocked by the ROM or a keybox module." to "Keystore 拒绝签发认证证书：{0}。普通密钥仍可正常生成，说明认证密钥缺失、已被吊销，或被 ROM 或 keybox 模块屏蔽。",
     )
 }

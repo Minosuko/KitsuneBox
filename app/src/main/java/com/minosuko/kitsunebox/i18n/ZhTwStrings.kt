@@ -1048,5 +1048,6 @@ internal object ZhTwStrings {
         "Search file name, SHA-256 or features" to "搜尋檔案名稱、SHA-256 或特徵",
         "This source returned no entries this time" to "此來源這次沒有傳回任何項目",
         "Try another keyword, or clear the search" to "換個關鍵字試試，或清除搜尋",
+        "The Keystore refused to sign an attestation certificate: {0}. Ordinary keys can still be created, so the attestation key is missing, revoked, or blocked by the ROM or a keybox module." to "Keystore 拒絕簽發認證憑證：{0}。一般金鑰仍可正常產生，表示認證金鑰缺失、已被撤銷，或被 ROM 或 keybox 模組封鎖。",
     )
 }
