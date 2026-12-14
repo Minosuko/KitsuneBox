@@ -1,5 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!--
+        Launch splash: app icon on a day/night background, held until the first Compose frame is
+        drawn, then crossfaded into the real theme. Gives the standard app boot-up animation
+        instead of a plain white flash between the system splash and the UI.
+    -->
+    <style name="Theme.KitsuneBox.Starting" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/splash_background</item>
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+        <item name="windowSplashScreenAnimationDuration">400</item>
+        <item name="postSplashScreenTheme">@style/Theme.KitsuneBox</item>
+    </style>
+
     <style name="Theme.KitsuneBox" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>

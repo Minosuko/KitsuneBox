@@ -1,9 +1,11 @@
 ﻿package com.minosuko.kitsunebox.ui
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
@@ -22,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -38,6 +41,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import com.minosuko.kitsunebox.core.Shell
 import com.minosuko.kitsunebox.AppState
@@ -347,18 +352,7 @@ private fun ManagedModuleCard(
     val shape = MochiTheme.shapes.large
     var expanded by remember(module.id) { mutableStateOf(false) }
 
-    // Load a module-shipped banner.png/webp the way KernelSU / MMRL do. The file lives in a root-only
-    // directory, so read it through the rooted file reader and decode it off the main thread.
-    val banner by produceState<ImageBitmap?>(initialValue = null, key1 = module.bannerPath) {
-        val path = module.bannerPath
-        value = if (path == null) null else withContext(Dispatchers.IO) {
-            runCatching {
-                Shell.suReadBytes(path)?.let { bytes ->
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                }
-            }.getOrNull()
-        }
-    }
+    val banner = rememberModuleBanner(module)
 
     // Only banner-bearing modules get the decorative top banner that fades into the card background.
     val hasBanner = banner != null
@@ -369,9 +363,11 @@ private fun ManagedModuleCard(
             // Make the most of the width: minimal outer margin so cards fill the screen.
             .padding(horizontal = 8.dp, vertical = 4.dp)
             .clip(shape)
-            .then(Modifier.glassSurfaceBackground(shape, scheme.surfaceContainerLow)),
+            // Same container alpha as the Modules Repo cards (glassListColors -> glassContainerColor),
+            // so both tabs read as one material.
+            .glassSurfaceBackground(shape, glassContainerColor()),
     ) {
-        if (hasBanner) {
+        if (banner != null) {
             // Banner at the top, alpha-fading into the card toward the bottom: an offscreen layer
             // with a DstIn gradient erases the image's bottom edge, so with the glass/translucent
             // card the background shows through the fade instead of a solid colour patch.
@@ -381,21 +377,18 @@ private fun ManagedModuleCard(
                     .height(120.dp),
             ) {
                 Image(
-                    bitmap = banner!!,
-                    contentDescription = module.name,
+                    bitmap = banner,
+                    contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                        .drawWithContent {
-                            drawContent()
-                            drawRect(
-                                brush = Brush.verticalGradient(
-                                    0f to Color.Black,
-                                    1f to Color.Transparent,
-                                ),
-                                blendMode = BlendMode.DstIn,
-                            )
+                        .drawWithCache {
+                            val fade = Brush.verticalGradient(0f to Color.Black, 1f to Color.Transparent)
+                            onDrawWithContent {
+                                drawContent()
+                                drawRect(brush = fade, blendMode = BlendMode.DstIn)
+                            }
                         },
                 )
             }
@@ -532,6 +525,43 @@ private fun ManagedModuleCard(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun rememberModuleBanner(module: InstalledModule): ImageBitmap? {
+    val path = module.bannerPath ?: return null
+    val revision = module.bannerRevision ?: module.versionCode?.toString() ?: module.version.orEmpty()
+    return key(path, revision) {
+        val cacheKey = "$path\n$revision"
+        val bitmap by produceState(remember { ModuleBanners.cached(cacheKey) }) {
+            if (value == null) value = ModuleBanners.load(path, cacheKey)
+        }
+        remember(bitmap) { bitmap?.asImageBitmap() }
+    }
+}
+
+/** Keeps a bounded, process-wide cache as module cards enter and leave the lazy list. */
+private object ModuleBanners {
+    private val decode = Mutex()
+    private val bitmaps = object : LruCache<String, Bitmap>(16 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
+    }
+
+    fun cached(key: String): Bitmap? = bitmaps.get(key)
+
+    suspend fun load(path: String, key: String): Bitmap? = withContext(Dispatchers.IO) {
+        decode.withLock {
+            cached(key)?.let { return@withLock it }
+            val bytes = Shell.suReadBytes(path) ?: return@withLock null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withLock null
+            var sample = 1
+            while (bounds.outWidth / sample > 1920 || bounds.outHeight / sample > 1080) sample *= 2
+            val options = BitmapFactory.Options().apply { inSampleSize = sample }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.also { bitmaps.put(key, it) }
         }
     }
 }

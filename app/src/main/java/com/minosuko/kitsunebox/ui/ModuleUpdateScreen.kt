@@ -25,6 +25,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.minosuko.kitsunebox.AppState
 import com.minosuko.kitsunebox.AppViewModel
+import com.minosuko.kitsunebox.BuildConfig
 import com.minosuko.kitsunebox.DownloadProgress
 import com.minosuko.kitsunebox.core.DownloadedModule
 import com.minosuko.kitsunebox.core.ModuleDownloadStore
@@ -102,7 +103,7 @@ fun ModuleUpdateScreen(
 
     val glassColors = glassListColors()
 MochiLazyCompactTitleScaffold(
-        title = tr("Module Updates"),
+        title = tr("Update"),
         subtitle = when {
             ui.loading && ui.total > 0 -> tr("Checking {0}/{1}", ui.checked, ui.total)
             ui.loading -> tr("Scanning modules…")
@@ -111,10 +112,99 @@ MochiLazyCompactTitleScaffold(
         },
         navigationIcon = navigationIcon,
     ) {
+        // KitsuneBox's own release: kept in the same page so one entry point covers every update.
+        mochiListSection(
+            colors = glassColors,
+            key = "app-update",
+            header = tr("KitsuneBox"),
+            footer = tr("The latest release is read from the project's GitHub page; installs use root like an adb install."),
+        ) {
+            val update = state.appUpdate
+            row(key = "app-status") {
+                MochiListRow(
+                    title = tr("KitsuneBox app"),
+                    subtitle = when {
+                        update.downloading -> tr("Downloading update… {0}%", (update.progress * 100).toInt())
+                        update.available -> tr("New version available: v{0}", update.latestVersion ?: "?")
+                        update.checking -> tr("Checking for updates…")
+                        update.checkingError != null -> tr("Update check failed")
+                        else -> tr("Up to date")
+                    },
+                    value = "v${BuildConfig.VERSION_NAME}",
+                    destructive = update.checkingError != null,
+                    status = {
+                        StatusPill(
+                            text = when {
+                                update.downloading || update.checking -> tr("Checking")
+                                update.available -> tr("Update available")
+                                update.checkingError != null -> tr("Cannot check")
+                                else -> tr("Up to date")
+                            },
+                            containerColor = if (update.available) {
+                                scheme.primaryContainer
+                            } else {
+                                scheme.surfaceVariant
+                            },
+                            contentColor = if (update.available) {
+                                scheme.onPrimaryContainer
+                            } else {
+                                scheme.onSurfaceVariant
+                            },
+                            compact = true,
+                        )
+                    },
+                )
+            }
+            if (update.downloading) {
+                row(key = "app-progress") {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 12.dp),
+                    ) {
+                        KitsuneProgressBar(update.progress)
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            tr("{0}% · the installer opens when the download finishes", (update.progress * 100).toInt()),
+                            style = MochiTheme.textStyles.footnote,
+                            color = scheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            row(key = "app-actions") {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 12.dp),
+                ) {
+                    if (update.available && update.apkUrl != null) {
+                        MochiButton(
+                            onClick = { viewModel.downloadAndInstallAppUpdate() },
+                            style = MochiButtonStyle.Filled,
+                            enabled = !update.downloading && !update.checking,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(tr("Download and install v{0}", update.latestVersion ?: ""))
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    MochiButton(
+                        onClick = { viewModel.checkAppUpdate(manual = true) },
+                        style = MochiButtonStyle.Tonal,
+                        enabled = !update.downloading && !update.checking,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(tr("Check for updates"))
+                    }
+                }
+            }
+        }
+
         mochiListSection(colors = glassColors, 
             key = "check",
             header = tr("Update check"),
-            footer = tr("Does not go online automatically; tap \"Check for updates\" to scan modules and compare against GitHub Releases."),
+            footer = tr("Rechecks reuse recent results. GitHub release metadata is cached for six hours."),
         ) {
             row(key = "refresh") {
                 Column(
@@ -123,7 +213,7 @@ MochiLazyCompactTitleScaffold(
                         .padding(horizontal = 18.dp, vertical = 14.dp),
                 ) {
                     MochiButton(
-                        onClick = { viewModel.loadModuleUpdates() },
+                        onClick = { viewModel.loadModuleUpdates(manual = true) },
                         style = MochiButtonStyle.Filled,
                         enabled = !ui.loading,
                     ) { Text(if (ui.loading) tr("Checking updates...") else tr("Check for updates")) }

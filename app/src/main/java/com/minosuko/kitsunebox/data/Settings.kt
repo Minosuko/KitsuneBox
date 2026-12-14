@@ -13,6 +13,7 @@ data class AppSettings(
     /** ARGB seed colour; null keeps the library default (matcha green). */
     val keyColor: Long? = null,
     val predictiveBack: Boolean = true,
+    val swipeTabs: Boolean = false,
     val autoCheckRoot: Boolean = true,
     /** Show the three-green badge on keybox rows. */
     val showGreenBadge: Boolean = true,
@@ -39,6 +40,8 @@ data class AppSettings(
     val textScale: Float = 1f,
     /** Use liquid-glass material for the bottom navigation bar (mochi glass branch). */
     val liquidGlass: Boolean = false,
+    /** Let the bottom navigation bar float above the bottom edge instead of sitting flush. */
+    val floatingBottomBar: Boolean = true,
     /** Liquid-glass power-saving mode: keep only blur and tint, disable refraction, dispersion and optical edges. */
     val glassBlurOnly: Boolean = false,
     /** Ids of the enabled index sources (see [com.minosuko.kitsunebox.core.ModuleCatalogStore.INDEX_SOURCES]); empty means the bundled copy only. */
@@ -51,6 +54,20 @@ data class AppSettings(
     val knownModuleIds: Set<String> = emptySet(),
     /** Draw a background image behind the interface (the bundled Kitsune.jpg or a user-picked one). */
     val customBackground: Boolean = true,
+    /** Keybox auto-update: refresh the module's keybox.xml from the selected sources. */
+    val keyboxAutoUpdate: Boolean = false,
+    /** Primary keybox source id: "rkp" (RKP-rooted first) / "evoker" / "kowx712". */
+    val keyboxPrimarySource: String = "rkp",
+    /** Fallback source id; used when the primary yields nothing usable. */
+    val keyboxFallbackSource: String = "evoker",
+    /** RKP CDI_Leaf seed as pasted (base64 or hex); empty = not set. Kept on this device. */
+    val rkpSeed: String = "",
+    /** RKP provisioning token; empty = not set. Kept on this device. */
+    val rkpToken: String = "",
+    /** Imported signing keybox (app-private copy); null = none imported yet. */
+    val rkpSigningKeyboxPath: String? = null,
+    /** Epoch ms of the last keybox auto-update attempt; drives the 24h TTL. */
+    val keyboxAutoUpdatedAt: Long = 0L,
     /** Absolute path of the user-picked background image; null uses the bundled stock image. */
     val backgroundPath: String? = null,
     /** Gradient scrim over the background image so content stays readable; on by default. */
@@ -74,6 +91,14 @@ class SettingsStore(context: Context) {
         DarkMode.valueOf(prefs.getString(KEY_DARK_MODE, DarkMode.SYSTEM.name) ?: DarkMode.SYSTEM.name)
     }.getOrDefault(DarkMode.SYSTEM)
 
+    /**
+     * Reads only the AMOLED flag - paired with [peekDarkMode] so the pre-Compose window
+     * background can go pure black before the very first frame.
+     */
+    fun peekAmoledDark(): Boolean = runCatching {
+        prefs.getBoolean(KEY_AMOLED, false)
+    }.getOrDefault(false)
+
     fun load(): AppSettings = AppSettings(
         darkMode = runCatching {
             DarkMode.valueOf(prefs.getString(KEY_DARK_MODE, DarkMode.SYSTEM.name) ?: DarkMode.SYSTEM.name)
@@ -82,6 +107,7 @@ class SettingsStore(context: Context) {
         monet = prefs.getBoolean(KEY_MONET, true),
         keyColor = prefs.getLong(KEY_COLOR, 0L).takeIf { it != 0L },
         predictiveBack = prefs.getBoolean(KEY_PREDICTIVE, true),
+        swipeTabs = prefs.getBoolean(KEY_SWIPE_TABS, false),
         autoCheckRoot = prefs.getBoolean(KEY_AUTO_ROOT, true),
         showGreenBadge = prefs.getBoolean(KEY_GREEN_BADGE, true),
         showArchivedByDefault = prefs.getBoolean(KEY_ARCHIVED, false),
@@ -94,6 +120,7 @@ class SettingsStore(context: Context) {
         attestationTimeoutSec = prefs.getInt(KEY_ATTEST_TIMEOUT, 10).coerceIn(5, 30),
         textScale = prefs.getFloat(KEY_TEXT_SCALE, 1f).coerceIn(0.7f, 1.5f),
         liquidGlass = prefs.getBoolean(KEY_LIQUID_GLASS, false),
+        floatingBottomBar = prefs.getBoolean(KEY_FLOATING_BOTTOM_BAR, true),
         glassBlurOnly = prefs.getBoolean(KEY_GLASS_BLUR_ONLY, false),
         catalogSources = prefs.getString(KEY_CATALOG_SOURCES, null)
             ?.split(',')
@@ -114,6 +141,13 @@ class SettingsStore(context: Context) {
         customBackground = prefs.getBoolean(KEY_CUSTOM_BACKGROUND, true),
         backgroundPath = prefs.getString(KEY_BACKGROUND_PATH, null)?.takeIf { it.isNotBlank() },
         backgroundGradient = prefs.getBoolean(KEY_BACKGROUND_GRADIENT, true),
+        keyboxAutoUpdate = prefs.getBoolean(KEY_KB_AUTO_UPDATE, false),
+        keyboxPrimarySource = prefs.getString(KEY_KB_PRIMARY, "rkp")?.ifBlank { "rkp" } ?: "rkp",
+        keyboxFallbackSource = prefs.getString(KEY_KB_FALLBACK, "evoker")?.ifBlank { "evoker" } ?: "evoker",
+        rkpSeed = prefs.getString(KEY_RKP_SEED, "") ?: "",
+        rkpToken = prefs.getString(KEY_RKP_TOKEN, "") ?: "",
+        rkpSigningKeyboxPath = prefs.getString(KEY_RKP_SIGNING, null)?.takeIf { it.isNotBlank() },
+        keyboxAutoUpdatedAt = prefs.getLong(KEY_KB_AUTO_AT, 0L),
     )
 
     fun save(settings: AppSettings) {
@@ -123,6 +157,7 @@ class SettingsStore(context: Context) {
             .putBoolean(KEY_MONET, settings.monet)
             .putLong(KEY_COLOR, settings.keyColor ?: 0L)
             .putBoolean(KEY_PREDICTIVE, settings.predictiveBack)
+            .putBoolean(KEY_SWIPE_TABS, settings.swipeTabs)
             .putBoolean(KEY_AUTO_ROOT, settings.autoCheckRoot)
             .putBoolean(KEY_GREEN_BADGE, settings.showGreenBadge)
             .putBoolean(KEY_ARCHIVED, settings.showArchivedByDefault)
@@ -135,6 +170,7 @@ class SettingsStore(context: Context) {
             .putInt(KEY_ATTEST_TIMEOUT, settings.attestationTimeoutSec)
             .putFloat(KEY_TEXT_SCALE, settings.textScale)
             .putBoolean(KEY_LIQUID_GLASS, settings.liquidGlass)
+            .putBoolean(KEY_FLOATING_BOTTOM_BAR, settings.floatingBottomBar)
             .putBoolean(KEY_GLASS_BLUR_ONLY, settings.glassBlurOnly)
             .putString(KEY_CATALOG_SOURCES, settings.catalogSources.sorted().joinToString(","))
             .putString(KEY_AWAITING_REBOOT_IDS, settings.awaitingRebootIds.sorted().joinToString(","))
@@ -143,6 +179,13 @@ class SettingsStore(context: Context) {
             .putBoolean(KEY_CUSTOM_BACKGROUND, settings.customBackground)
             .putString(KEY_BACKGROUND_PATH, settings.backgroundPath)
             .putBoolean(KEY_BACKGROUND_GRADIENT, settings.backgroundGradient)
+            .putBoolean(KEY_KB_AUTO_UPDATE, settings.keyboxAutoUpdate)
+            .putString(KEY_KB_PRIMARY, settings.keyboxPrimarySource)
+            .putString(KEY_KB_FALLBACK, settings.keyboxFallbackSource)
+            .putString(KEY_RKP_SEED, settings.rkpSeed)
+            .putString(KEY_RKP_TOKEN, settings.rkpToken)
+            .putString(KEY_RKP_SIGNING, settings.rkpSigningKeyboxPath)
+            .putLong(KEY_KB_AUTO_AT, settings.keyboxAutoUpdatedAt)
             .apply()
     }
 
@@ -152,6 +195,7 @@ class SettingsStore(context: Context) {
         const val KEY_MONET = "monet"
         const val KEY_COLOR = "key_color"
         const val KEY_PREDICTIVE = "predictive_back"
+        const val KEY_SWIPE_TABS = "swipe_tabs"
         const val KEY_AUTO_ROOT = "auto_check_root"
         const val KEY_GREEN_BADGE = "show_green_badge"
         const val KEY_ARCHIVED = "show_archived"
@@ -164,6 +208,7 @@ class SettingsStore(context: Context) {
         const val KEY_ATTEST_TIMEOUT = "attestation_timeout_sec"
         const val KEY_TEXT_SCALE = "text_scale"
         const val KEY_LIQUID_GLASS = "liquid_glass"
+        const val KEY_FLOATING_BOTTOM_BAR = "floating_bottom_bar"
         const val KEY_GLASS_BLUR_ONLY = "glass_blur_only"
         const val KEY_CATALOG_SOURCES = "catalog_sources"
         const val KEY_AWAITING_REBOOT_IDS = "awaiting_reboot_ids"
@@ -172,6 +217,13 @@ class SettingsStore(context: Context) {
         const val KEY_CUSTOM_BACKGROUND = "custom_background"
         const val KEY_BACKGROUND_PATH = "background_path"
         const val KEY_BACKGROUND_GRADIENT = "background_gradient"
+        const val KEY_KB_AUTO_UPDATE = "keybox_auto_update"
+        const val KEY_KB_PRIMARY = "keybox_primary_source"
+        const val KEY_KB_FALLBACK = "keybox_fallback_source"
+        const val KEY_RKP_SEED = "rkp_seed"
+        const val KEY_RKP_TOKEN = "rkp_token"
+        const val KEY_RKP_SIGNING = "rkp_signing_keybox_path"
+        const val KEY_KB_AUTO_AT = "keybox_auto_updated_at"
     }
 }
 
@@ -182,4 +234,11 @@ val SeedColors: List<Pair<String, Long>> = listOf(
     "Indigo" to 0xFF61558F,
     "Terracotta" to 0xFF8A5A32,
     "Crimson" to 0xFF8E4A5B,
+    "Teal" to 0xFF14796E,
+    "Mint" to 0xFF3A8A6C,
+    "Sky blue" to 0xFF2876A8,
+    "Lavender" to 0xFF8264A1,
+    "Rose" to 0xFFA74973,
+    "Amber" to 0xFF986627,
+    "Graphite" to 0xFF5B6270,
 )

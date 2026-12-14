@@ -111,7 +111,6 @@ fun AboutScreen(
             row(key = "project") {
                 MochiListRow(
                     title = tr("Project URL"),
-                    subtitle = "https://github.com/Minosuko/KitsuneBox",
                     value = tr("Open"),
                     chevron = true,
                     leading = { MochiIonicon("logo-github") },
@@ -126,7 +125,6 @@ fun AboutScreen(
             colors = glassColors,
             key = "update",
             header = tr("App update"),
-            footer = tr("The latest release is read from the project's GitHub page; installs use root like an adb install."),
         ) {
             val update = state.appUpdate
             row(key = "status") {
@@ -178,12 +176,10 @@ fun AboutScreen(
         mochiListSection(colors = glassColors,
             key = "thanks",
             header = tr("Credits"),
-            footer = tr("UI and theme by mochi-compose; key attestation inspired by KeyAttestation."),
         ) {
             row(key = "roottoolbox") {
                 MochiListRow(
                     title = "RootToolbox",
-                    subtitle = "https://github.com/p90rushb666/RootToolbox",
                     leading = { MochiIonicon("logo-github") },
                     chevron = true,
                     onClick = { open("https://github.com/p90rushb666/RootToolbox") },
@@ -192,7 +188,6 @@ fun AboutScreen(
             row(key = "keyattestation") {
                 MochiListRow(
                     title = "KeyAttestation",
-                    subtitle = tr("Reference implementation of key attestation"),
                     leading = { MochiIonicon("logo-github") },
                     chevron = true,
                     onClick = { open("https://github.com/vvb2060/KeyAttestation") },
@@ -201,7 +196,6 @@ fun AboutScreen(
             row(key = "mochi") {
                 MochiListRow(
                     title = "mochi-compose",
-                    subtitle = tr("iOS-style Compose theme and component library"),
                     leading = { MochiIonicon("logo-github") },
                     chevron = true,
                     onClick = { open("https://github.com/feice11/mochi-compose") },

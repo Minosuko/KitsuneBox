@@ -22,6 +22,8 @@ data class KeyboxItem(
     val redCount: Int = 0,
     /** Whether this source provides the three-green rating; false means it only provides valid/expired/revoked. */
     val hasGreenRating: Boolean = false,
+    /** True when the keybox chains to Google's Remote Key Provisioning root instead of a factory root. */
+    val rkp: Boolean = false,
     /** Fragments composing [detail], joined in the current language; switching language takes effect immediately. */
     val detailParts: List<String> = emptyList(),
     val downloadUrl: String?,

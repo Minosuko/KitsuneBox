@@ -31,7 +31,11 @@ class KsuIoInterface {
     private val randomAccessFile = KsuRandomAccessApi()
 
     @JavascriptInterface
-    fun version(): Int = 1
+    fun version(): Int = KSU_IO_VERSION
+
+    private companion object {
+        const val KSU_IO_VERSION = 1
+    }
 
     @JavascriptInterface
     fun File(path: String): KsuFileApi = KsuFileApi(path)

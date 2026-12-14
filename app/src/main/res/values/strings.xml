@@ -2,4 +2,6 @@
 <resources>
     <string name="app_name">KitsuneBox</string>
     <string name="accessibility_keep_alive_desc">Used only to raise this app\'s process priority during dex2oat compilation so it is not reclaimed by the system. It does not read screen content or perform any actions.</string>
+    <string name="webui_download_saved">Saved to Downloads: %1$s</string>
+    <string name="webui_download_failed">Download failed: %1$s</string>
 </resources>

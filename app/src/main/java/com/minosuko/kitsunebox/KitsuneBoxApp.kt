@@ -3,29 +3,43 @@ package com.minosuko.kitsunebox
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
+import kotlinx.collections.immutable.ImmutableList
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.layout.ContentScale
 import coil3.compose.AsyncImage
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -33,22 +47,30 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.LayoutDirection
 import com.minosuko.kitsunebox.ui.AboutScreen
 import com.minosuko.kitsunebox.ui.BackupScreen
+import com.minosuko.kitsunebox.ui.KeyboxUpdateScreen
 import com.minosuko.kitsunebox.ui.DexoptScreen
 import com.minosuko.kitsunebox.ui.DiagnosticsScreen
 import com.minosuko.kitsunebox.ui.EnvironmentScreen
 import com.minosuko.kitsunebox.ui.HomeScreen
 import com.minosuko.kitsunebox.ui.InstallPreviewScreen
 import com.minosuko.kitsunebox.ui.AttestationScreen
+import com.minosuko.kitsunebox.ui.ThemeScreen
 import com.minosuko.kitsunebox.ui.KeysScreen
 import com.minosuko.kitsunebox.ui.ModuleScreen
 import com.minosuko.kitsunebox.ui.ModuleCatalogScreen
@@ -64,16 +86,20 @@ import com.minosuko.kitsunebox.ui.BuiltInCategoryScreen
 import com.minosuko.kitsunebox.ui.OnlineModuleSearchScreen
 import com.minosuko.kitsunebox.ui.InstallLogScreen
 import com.minosuko.kitsunebox.ui.ModuleUpdateScreen
+import com.minosuko.kitsunebox.ui.RkpScreen
 import com.minosuko.kitsunebox.ui.SettingsScreen
 import com.minosuko.kitsunebox.ui.TargetScreen
 import com.minosuko.kitsunebox.ui.LanguageScreen
 import com.minosuko.kitsunebox.ui.KitsuneTheme
-import com.minosuko.kitsunebox.ui.glassBackgroundBrush
+import com.minosuko.kitsunebox.data.DarkMode
+import com.minosuko.kitsunebox.ui.LocalMochiLiquidGlassActive
+import com.minosuko.kitsunebox.ui.glassSurfaceBackground
 import com.minosuko.kitsunebox.core.InstalledModule
 import com.minosuko.kitsunebox.i18n.tr
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.delay
 import ui.feice.mochi.basic.MochiTabBar
+import ui.feice.mochi.basic.MochiTabBarDefaults
 import ui.feice.mochi.basic.MochiTabItem
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.basic.MochiProgressRing
@@ -85,8 +111,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import ui.feice.mochi.effect.glass.rememberMochiBackdrop
-import ui.feice.mochi.effect.glass.LocalMochiBackdrop
 import ui.feice.mochi.effect.glass.mochiBackdropSource
 import ui.feice.mochi.effect.overscroll.ProvideMochiOverscroll
 import ui.feice.mochi.icons.MochiIconStyle
@@ -95,13 +119,30 @@ import ui.feice.mochi.navigation.LocalMochiBottomBarInset
 import ui.feice.mochi.navigation.MochiBackButton
 import ui.feice.mochi.navigation.MochiNavDefaults
 import ui.feice.mochi.navigation.MochiNavHost
-import ui.feice.mochi.navigation.MochiNavigator
 import ui.feice.mochi.navigation.rememberMochiNavigator
 import ui.feice.mochi.theme.MochiDefaults
 import ui.feice.mochi.theme.MochiTheme
+import kotlin.math.abs
 
 /** Duration of the bottom nav bar slide in/out when a module WebUI opens or closes. */
-private const val NAV_BAR_SLIDE_MS = 240
+private const val NAV_BAR_SLIDE_MS = 160
+private val CardOpenEasing = CubicBezierEasing(0.18f, 0.82f, 0.25f, 1f)
+private val CardCloseEasing = CubicBezierEasing(0.42f, 0f, 0.28f, 1f)
+
+@Composable
+private fun subpageMotion() = MochiNavDefaults.spec(
+    open = tween(durationMillis = 245, easing = CardOpenEasing),
+    close = tween(durationMillis = 205, easing = CardCloseEasing),
+    cancel = tween(durationMillis = 190),
+    underScale = 1f,
+    backScale = 1f,
+    scrim = Color.Transparent,
+    backdrop = Color.Transparent,
+    push = tween(durationMillis = 230),
+    pushBackdrop = Color.Transparent,
+    openMove = tween(durationMillis = 245, easing = CardOpenEasing),
+    closeMove = tween(durationMillis = 205, easing = CardCloseEasing),
+)
 
 private const val RouteHome = "home"
 private const val RouteEnvironment = "environment"
@@ -121,6 +162,7 @@ private const val RouteDexopt = "dexopt"
 private const val RouteKeys = "keys"
 private const val RoutePreview = "preview"
 private const val RouteLanguage = "language"
+private const val RouteTheme = "theme"
 private const val RouteBuiltInRepo = "built-in-repo"
 private const val RouteOnlineSearch = "online-search"
 private const val RouteInstallLog = "install-log"
@@ -129,10 +171,13 @@ private const val RouteModulesSettings = "modules-settings"
 private const val RouteWebUi = "webui"
 private const val RouteManageModule = "manage-module"
 private const val RouteBuiltInCategory = "built-in-category"
+private const val RouteRkp = "rkp"
+private const val RouteKeyboxUpdate = "keybox-update"
 
 // Source key for the open transition (mochiNavSource); must match the marker on the HomeScreen card.
 private const val SourceEnvironment = "home/environment"
 private const val SourceModule = "home/module"
+private const val SourceCurrentKeybox = "home/current-keybox"
 private const val SourceDiagnostics = "home/diagnostics"
 private const val SourceAttestation = "home/attestation"
 private const val SourceModuleUpdates = "home/module-updates"
@@ -193,10 +238,6 @@ fun KitsuneBoxApp(viewModel: AppViewModel) {
         val onWebUiOpenChanged: (Boolean) -> Unit = { open ->
             if (webUiOpen != open) webUiOpen = open
         }
-        // Material (solid / liquid glass) comes from KitsuneTheme; the glass branch renders
-        // blur + refraction + highlight. The bar floats 14dp above the bottom edge.
-        // Realigned nav: left = Keybox, Online Module (Modules Repo); center = Home (rounded
-        // circle, index 2); right = Manage Module, Settings.
         val tabItems = persistentListOf(
             MochiTabItem(
                 label = tr("Keybox"),
@@ -226,26 +267,17 @@ fun KitsuneBoxApp(viewModel: AppViewModel) {
         )
 
         ProvideMochiOverscroll {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .then(
-                        if (!settings.customBackground) Modifier.background(MochiDefaults.groupedBackground())
-                        else Modifier,
-                    ),
-            ) {
+            Box(Modifier.fillMaxSize()) {
                 // The nav bar floats 14dp above the bottom edge; page content keeps clear
                 // of the bar height + raise + the navigation-bar inset.
                 val bottomInset = WindowInsets.navigationBars
                     .asPaddingValues()
                     .calculateBottomPadding()
-                // The reserved space shrinks/expands in step with the bar's own slide, so page
-                // content does not jump the moment a WebUI opens or closes.
-                val navBarInset by animateDpAsState(
-                    targetValue = bottomInset + (if (webUiOpen) 14.dp else 62.dp + 14.dp),
-                    animationSpec = tween(durationMillis = NAV_BAR_SLIDE_MS),
-                    label = "bottomBarInset",
-                )
+                // Let the bar move independently of the page so scrollable content isn't
+                // remeasured on every frame of the bar's animation.
+                val navBarInset = bottomInset +
+                    (if (webUiOpen) 0.dp else 62.dp) +
+                    (if (settings.floatingBottomBar) 14.dp else 0.dp)
                 CompositionLocalProvider(
                     LocalMochiBottomBarInset provides navBarInset,
                 ) {
@@ -261,47 +293,52 @@ fun KitsuneBoxApp(viewModel: AppViewModel) {
                             if (settings.customBackground && sheetGlass != null) add(sheetGlass provides true)
                         }.toTypedArray(),
                     ) {
-                        // Page content doubles as the liquid-glass backdrop source (no-op when
-                        // glass is off). Only content changes re-record; bar animation never does.
-                        Box(Modifier.fillMaxSize().mochiBackdropSource(backdrop)) {
-                            // The background is a single layer directly behind the crossfade: with
-                            // the sheet-glass override the screens stay transparent, so one copy
-                            // shows through on every tab (per-slot copies broke tab switching).
-                            if (settings.customBackground) {
-                                CustomBackground(
-                                    path = settings.backgroundPath,
-                                    gradient = settings.backgroundGradient,
-                                )
-                                // A light veil between the wallpaper and the screen content: without
-                                // it, sub-tab transitions show both screens blended over the raw
-                                // image (see-through double exposure).
-                                Box(
-                                    Modifier
-                                        .fillMaxSize()
-                                        .background(MochiTheme.colorScheme.surface.copy(alpha = 0.38f)),
-                                )
+                        val pageLayer = if (backdrop != null && !settings.glassBlurOnly) {
+                            Modifier.mochiBackdropSource(backdrop)
+                        } else {
+                            Modifier
+                        }
+                        val backgroundLayer = if (backdrop != null && settings.glassBlurOnly) {
+                            Modifier.mochiBackdropSource(backdrop)
+                        } else {
+                            Modifier
+                        }
+                        val travel = with(LocalDensity.current) { 18.dp.roundToPx() }
+                        Box(Modifier.fillMaxSize().then(pageLayer)) {
+                            // Efficiency mode samples the background alone; scrolling and tab
+                            // changes can then redraw without recording into the glass backdrop.
+                            Box(Modifier.fillMaxSize().then(backgroundLayer)) {
+                                if (settings.customBackground) {
+                                    WallpaperSurface(settings.backgroundPath, settings.backgroundGradient)
+                                } else {
+                                    Box(Modifier.fillMaxSize().background(MochiDefaults.groupedBackground()))
+                                }
                             }
                             AnimatedContent(
                                 targetState = selectedTab.intValue,
                                 transitionSpec = {
-                                    // Whole-page pager feel: the outgoing screen slides out to the
-                                    // left while the incoming one slides in from the right (reversed
-                                    // when moving back), both fading as they move.
-                                    val dir = if (targetState > initialState) 1 else -1
-                                    (slideInHorizontally(tween(durationMillis = 260)) { dir * it } +
-                                        fadeIn(tween(durationMillis = 200))) togetherWith
-                                        (slideOutHorizontally(tween(durationMillis = 260)) { -dir * it } +
-                                            fadeOut(tween(durationMillis = 200)))
+                                    val direction = if (targetState > initialState) 1 else -1
+                                    ((slideInHorizontally(tween(165)) { direction * travel } +
+                                        fadeIn(tween(145))) togetherWith
+                                        (slideOutHorizontally(tween(100)) { -direction * travel / 2 } +
+                                            fadeOut(tween(100)))).using(null)
                                 },
                                 label = "tabs",
                                 modifier = Modifier.fillMaxSize(),
                             ) { tab ->
                                 tabStateHolder.SaveableStateProvider(tab) {
+                                    val direction = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
+                                    val swipe = if (settings.swipeTabs && tab == selectedTab.intValue && !webUiOpen) {
+                                        Modifier.tabSwipe(tab, tabItems.lastIndex, direction) { selectedTab.intValue = it }
+                                    } else {
+                                        Modifier
+                                    }
                                     TabScreen(
                                         tab, settings, state, viewModel, showToast,
                                         openBrowser,
                                         onOpenCatalogTab = { selectedTab.intValue = 1 },
                                         onWebUiOpenChanged = onWebUiOpenChanged,
+                                        mainPageSwipe = swipe,
                                     )
                                 }
                             }
@@ -324,17 +361,43 @@ fun KitsuneBoxApp(viewModel: AppViewModel) {
                     ),
                     modifier = Modifier.align(Alignment.BottomCenter),
                 ) {
-                    MochiTabBar(
-                        selectedIndex = selectedTab.intValue,
-                        onSelect = { it ->
-                            selectedTab.intValue = it
-                            webUiOpen = false
-                        },
-                        items = tabItems,
-                        modifier = Modifier
-                            .navigationBarsPadding()
-                            .offset(y = (-14).dp),
-                    )
+                    if (settings.floatingBottomBar) {
+                        // AMOLED dark: flatten the solid capsule to pure black so it matches the
+                        // black page background instead of reading as a gray pill.
+                        val darkActive = when (settings.darkMode) {
+                            DarkMode.SYSTEM -> isSystemInDarkTheme()
+                            DarkMode.LIGHT -> false
+                            DarkMode.DARK -> true
+                        }
+                        val barColors = if (darkActive && settings.amoledDark) {
+                            MochiTabBarDefaults.colors().copy(container = Color.Black)
+                        } else {
+                            MochiTabBarDefaults.colors()
+                        }
+                        MochiTabBar(
+                            selectedIndex = selectedTab.intValue,
+                            onSelect = { it ->
+                                selectedTab.intValue = it
+                                webUiOpen = false
+                            },
+                            items = tabItems,
+                            colors = barColors,
+                            modifier = Modifier
+                                .navigationBarsPadding()
+                                .offset(y = (-14).dp),
+                        )
+                    } else {
+                        // Docked mode: a flat, edge-to-edge bar instead of the floating capsule.
+                        DockedTabBar(
+                            selectedIndex = selectedTab.intValue,
+                            items = tabItems,
+                            onSelect = { it ->
+                                selectedTab.intValue = it
+                                webUiOpen = false
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
             }
             MochiToastHost(toast)
@@ -350,22 +413,16 @@ fun KitsuneBoxApp(viewModel: AppViewModel) {
  */
 @Composable
 private fun SubScreenCover(
-    nav: MochiNavigator,
+    isSubpage: Boolean,
     customBackground: Boolean,
     backgroundPath: String?,
     backgroundGradient: Boolean,
     content: @Composable () -> Unit,
 ) {
     Box(Modifier.fillMaxSize()) {
-        if (customBackground && nav.canPop) {
-            CustomBackground(path = backgroundPath, gradient = backgroundGradient)
-            // The same veil the root uses, so a sub-page reads exactly like the root behind it.
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(MochiTheme.colorScheme.surface.copy(alpha = 0.38f)),
-            )
-        } else if (nav.canPop) {
+        if (customBackground && isSubpage) {
+            WallpaperSurface(backgroundPath, backgroundGradient)
+        } else if (isSubpage) {
             Box(Modifier.fillMaxSize().background(MochiTheme.colorScheme.surface))
         }
         content()
@@ -383,21 +440,62 @@ private fun TabScreen(
     openBrowser: (String) -> Unit,
     onOpenCatalogTab: () -> Unit,
     onWebUiOpenChanged: (Boolean) -> Unit,
+    mainPageSwipe: Modifier,
 ) {
     when (tab) {
-        0 -> KeysTab(settings, state, viewModel, showToast, openBrowser)
+        0 -> KeysTab(settings, state, viewModel, showToast, openBrowser, mainPageSwipe)
         1 -> CatalogTab(
             settings, state, viewModel, showToast,
             onWebUiOpenChanged = onWebUiOpenChanged,
+            mainPageSwipe = mainPageSwipe,
         )
         2 -> HomeTab(
             state, settings, viewModel, showToast,
             onOpenCatalogTab = onOpenCatalogTab,
+            mainPageSwipe = mainPageSwipe,
         )
-        3 -> ManageModuleTab(settings, state, viewModel, showToast, onWebUiOpenChanged = onWebUiOpenChanged)
+        3 -> ManageModuleTab(settings, state, viewModel, showToast, mainPageSwipe, onWebUiOpenChanged)
         else -> SettingsTab(
-            settings, state, viewModel, settings.predictiveBack, showToast,
+            settings, state, viewModel, settings.predictiveBack, showToast, mainPageSwipe,
         )
+    }
+}
+
+@Composable
+private fun Modifier.tabSwipe(tab: Int, lastTab: Int, direction: Int, onSelect: (Int) -> Unit): Modifier {
+    val select by rememberUpdatedState(onSelect)
+    return pointerInput(tab, lastTab, direction) {
+        val edge = 24.dp.toPx()
+        val minimumTravel = 64.dp.toPx()
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            if (down.position.x < edge || down.position.x > size.width - edge) return@awaitEachGesture
+            var destination: Int? = null
+            while (true) {
+                val event = awaitPointerEvent()
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                if (change.isConsumed || event.changes.any { it.id != down.id && it.pressed }) break
+                val delta = change.position - down.position
+                if (destination == null && abs(delta.x) >= viewConfiguration.touchSlop) {
+                    if (abs(delta.x) <= abs(delta.y) * 1.5f) break
+                    val next = tab + if (delta.x < 0) direction else -direction
+                    if (next !in 0..lastTab) break
+                    destination = next
+                } else if (destination == null && abs(delta.y) >= viewConfiguration.touchSlop) {
+                    break
+                }
+                val target = destination
+                if (target != null) {
+                    change.consume()
+                    if (!change.pressed && abs(delta.x) >= minimumTravel &&
+                        (delta.x < 0) == ((target - tab) == direction)
+                    ) {
+                        select(target)
+                    }
+                }
+                if (!change.pressed) break
+            }
+        }
     }
 }
 
@@ -416,12 +514,10 @@ private fun sheetGlassLocal(): androidx.compose.runtime.ProvidableCompositionLoc
     }.getOrNull()
 
 /**
- * The custom background image (bundled Kitsune.jpg or a user-picked one) with the optional gradient
- * scrim. Rendered inside each tab's crossfade slot, directly behind that tab's screen, so it always
- * sits in the same layer the screens render in.
+ * The wallpaper and readability scrim used by the app shell and pushed pages.
  */
 @Composable
-private fun CustomBackground(path: String?, gradient: Boolean) {
+private fun WallpaperSurface(path: String?, gradient: Boolean) {
     val appContext = LocalContext.current
     val backgroundModel = remember(path) {
         // A picked image is a real file already; the stock one must be materialized out of the
@@ -445,24 +541,18 @@ private fun CustomBackground(path: String?, gradient: Boolean) {
         contentScale = ContentScale.Crop,
         modifier = Modifier.fillMaxSize(),
     )
-    if (gradient) {
-        val scrim = MochiTheme.colorScheme.surface
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(
-                    // Top-and-bottom gradient: the theme color fades in at both screen edges
-                    // (status bar / header and the tab-bar area stay readable) while the middle
-                    // of the wallpaper shows through clearly.
-                    Brush.verticalGradient(
-                        0f to scrim.copy(alpha = 0.88f),
-                        0.45f to scrim.copy(alpha = 0f),
-                        0.55f to scrim.copy(alpha = 0f),
-                        1f to scrim.copy(alpha = 0.88f),
-                    ),
-                ),
-        )
+    val surface = MochiTheme.colorScheme.surface
+    val scrim = surface.copy(alpha = 0.38f)
+    val edge = surface.copy(alpha = 0.9256f)
+    val shade = if (gradient) {
+        val brush = remember(surface) {
+            Brush.verticalGradient(0f to edge, 0.45f to scrim, 0.55f to scrim, 1f to edge)
+        }
+        Modifier.background(brush)
+    } else {
+        Modifier.background(scrim)
     }
+    Box(Modifier.fillMaxSize().then(shade))
 }
 
 @Composable
@@ -472,27 +562,16 @@ private fun HomeTab(
     viewModel: AppViewModel,
     showToast: (String) -> Unit,
     onOpenCatalogTab: () -> Unit,
+    mainPageSwipe: Modifier,
 ) {
     val nav = rememberMochiNavigator(RouteHome)
     MochiNavHost(
         nav,
-        Modifier.fillMaxSize(),
-        spec = MochiNavDefaults.spec(
-            open = tween(durationMillis = 300),
-            close = tween(durationMillis = 260),
-            cancel = tween(durationMillis = 260),
-            underScale = 1f,
-            backScale = 1f,
-            scrim = Color.Transparent,
-            backdrop = Color.Transparent,
-            push = tween(durationMillis = 300),
-            pushBackdrop = Color.Transparent,
-            openMove = tween(durationMillis = 300),
-            closeMove = tween(durationMillis = 260),
-        ),
+        Modifier.fillMaxSize().then(if (nav.canPop) Modifier else mainPageSwipe),
+        spec = subpageMotion(),
         predictiveBack = settings.predictiveBack,
     ) { route ->
-        SubScreenCover(nav, settings.customBackground, settings.backgroundPath, settings.backgroundGradient) {
+        SubScreenCover(route != RouteHome, settings.customBackground, settings.backgroundPath, settings.backgroundGradient) {
         val back: @Composable () -> Unit = { MochiBackButton(history = ::titleFor) }
         when (route) {
             RouteHome -> HomeScreen(
@@ -500,13 +579,13 @@ private fun HomeTab(
                 viewModel = viewModel,
                 onOpenEnvironment = { nav.push(RouteEnvironment, from = SourceEnvironment) },
                 onOpenModule = { nav.push(RouteModule, from = SourceModule) },
+                onOpenCurrentKeybox = { nav.push(RouteModule, from = SourceCurrentKeybox) },
                 onOpenDiagnostics = { nav.push(RouteDiagnostics, from = SourceDiagnostics) },
                 onOpenAttestation = { nav.push(RouteAttestation, from = SourceAttestation) },
                 // The Module Updates screen is hosted in this tab: the Home card pushes it here, so
                 // back returns straight to Home instead of switching to the Modules Repo tab.
-                onOpenModuleUpdates = { nav.push(RouteModuleUpdates) },
+                onOpenModuleUpdates = { nav.push(RouteModuleUpdates, from = SourceModuleUpdates) },
                 onOpenDexopt = { nav.push(RouteDexopt, from = SourceDexopt) },
-                onOpenAbout = { nav.push(RouteAbout) },
             )
 
             RouteEnvironment -> EnvironmentScreen(state, viewModel, back)
@@ -550,27 +629,16 @@ private fun CatalogTab(
     viewModel: AppViewModel,
     showToast: (String) -> Unit,
     onWebUiOpenChanged: (Boolean) -> Unit = {},
+    mainPageSwipe: Modifier,
 ) {
     val nav = rememberMochiNavigator(RouteModuleCatalog)
     MochiNavHost(
         nav,
-        Modifier.fillMaxSize(),
-        spec = MochiNavDefaults.spec(
-            open = tween(durationMillis = 300),
-            close = tween(durationMillis = 260),
-            cancel = tween(durationMillis = 260),
-            underScale = 1f,
-            backScale = 1f,
-            scrim = Color.Transparent,
-            backdrop = Color.Transparent,
-            push = tween(durationMillis = 300),
-            pushBackdrop = Color.Transparent,
-            openMove = tween(durationMillis = 300),
-            closeMove = tween(durationMillis = 260),
-        ),
+        Modifier.fillMaxSize().then(if (nav.canPop) Modifier else mainPageSwipe),
+        spec = subpageMotion(),
         predictiveBack = settings.predictiveBack,
     ) { route ->
-        SubScreenCover(nav, settings.customBackground, settings.backgroundPath, settings.backgroundGradient) {
+        SubScreenCover(route != RouteModuleCatalog, settings.customBackground, settings.backgroundPath, settings.backgroundGradient) {
         val back: @Composable () -> Unit = { MochiBackButton(history = ::titleFor) }
         when (route) {
             RouteModuleCatalog -> ModuleCatalogScreen(
@@ -695,27 +763,16 @@ private fun KeysTab(
     viewModel: AppViewModel,
     showToast: (String) -> Unit,
     openBrowser: (String) -> Unit,
+    mainPageSwipe: Modifier,
 ) {
     val nav = rememberMochiNavigator(RouteKeys)
     MochiNavHost(
         nav,
-        Modifier.fillMaxSize(),
-        spec = MochiNavDefaults.spec(
-            open = tween(durationMillis = 300),
-            close = tween(durationMillis = 260),
-            cancel = tween(durationMillis = 260),
-            underScale = 1f,
-            backScale = 1f,
-            scrim = Color.Transparent,
-            backdrop = Color.Transparent,
-            push = tween(durationMillis = 300),
-            pushBackdrop = Color.Transparent,
-            openMove = tween(durationMillis = 300),
-            closeMove = tween(durationMillis = 260),
-        ),
+        Modifier.fillMaxSize().then(if (nav.canPop) Modifier else mainPageSwipe),
+        spec = subpageMotion(),
         predictiveBack = settings.predictiveBack,
     ) { route ->
-        SubScreenCover(nav, settings.customBackground, settings.backgroundPath, settings.backgroundGradient) {
+        SubScreenCover(route != RouteKeys, settings.customBackground, settings.backgroundPath, settings.backgroundGradient) {
         val back: @Composable () -> Unit = { MochiBackButton(history = ::titleFor) }
         when (route) {
             RouteKeys -> KeysScreen(
@@ -755,28 +812,17 @@ private fun ManageModuleTab(
     state: AppState,
     viewModel: AppViewModel,
     showToast: (String) -> Unit,
+    mainPageSwipe: Modifier,
     onWebUiOpenChanged: (Boolean) -> Unit = {},
 ) {
     val nav = rememberMochiNavigator(RouteManageModule)
     MochiNavHost(
         nav,
-        Modifier.fillMaxSize(),
-        spec = MochiNavDefaults.spec(
-            open = tween(durationMillis = 300),
-            close = tween(durationMillis = 260),
-            cancel = tween(durationMillis = 260),
-            underScale = 1f,
-            backScale = 1f,
-            scrim = Color.Transparent,
-            backdrop = Color.Transparent,
-            push = tween(durationMillis = 300),
-            pushBackdrop = Color.Transparent,
-            openMove = tween(durationMillis = 300),
-            closeMove = tween(durationMillis = 260),
-        ),
+        Modifier.fillMaxSize().then(if (nav.canPop) Modifier else mainPageSwipe),
+        spec = subpageMotion(),
         predictiveBack = settings.predictiveBack,
     ) { route ->
-        SubScreenCover(nav, settings.customBackground, settings.backgroundPath, settings.backgroundGradient) {
+        SubScreenCover(route != RouteManageModule, settings.customBackground, settings.backgroundPath, settings.backgroundGradient) {
         val back: @Composable () -> Unit = { MochiBackButton(history = ::titleFor) }
         when (route) {
             RouteManageModule -> ManageModuleScreen(
@@ -876,38 +922,33 @@ private fun SettingsTab(
     viewModel: AppViewModel,
     predictiveBack: Boolean,
     showToast: (String) -> Unit,
+    mainPageSwipe: Modifier,
 ) {
     val nav = rememberMochiNavigator(RouteSettings)
     MochiNavHost(
         nav,
-        Modifier.fillMaxSize(),
-        spec = MochiNavDefaults.spec(
-            open = tween(durationMillis = 300),
-            close = tween(durationMillis = 260),
-            cancel = tween(durationMillis = 260),
-            underScale = 1f,
-            backScale = 1f,
-            scrim = Color.Transparent,
-            backdrop = Color.Transparent,
-            push = tween(durationMillis = 300),
-            pushBackdrop = Color.Transparent,
-            openMove = tween(durationMillis = 300),
-            closeMove = tween(durationMillis = 260),
-        ),
+        Modifier.fillMaxSize().then(if (nav.canPop) Modifier else mainPageSwipe),
+        spec = subpageMotion(),
         predictiveBack = predictiveBack,
     ) { route ->
-        SubScreenCover(nav, settings.customBackground, settings.backgroundPath, settings.backgroundGradient) {
+        SubScreenCover(route != RouteSettings, settings.customBackground, settings.backgroundPath, settings.backgroundGradient) {
         val back: @Composable () -> Unit = { MochiBackButton(history = ::titleFor) }
         when (route) {
             RouteSettings -> SettingsScreen(
                 settings, state, viewModel, null,
+                onOpenTheme = { nav.push(RouteTheme) },
                 onOpenTargets = { nav.push(RouteTarget) },
                 onOpenLanguage = { nav.push(RouteLanguage) },
                 onOpenAbout = { nav.push(RouteAbout) },
+                onOpenRkp = { nav.push(RouteRkp) },
+                onOpenKeyboxUpdate = { nav.push(RouteKeyboxUpdate) },
             )
+            RouteTheme -> ThemeScreen(settings, viewModel, back)
             RouteTarget -> TargetScreen(state, viewModel, back, showToast)
             RouteLanguage -> LanguageScreen(viewModel, back)
             RouteAbout -> AboutScreen(state, viewModel, back)
+            RouteRkp -> RkpScreen(settings, viewModel, back)
+            RouteKeyboxUpdate -> KeyboxUpdateScreen(settings, state, viewModel, back)
         }
         }
     }
@@ -923,13 +964,16 @@ private fun titleFor(route: String): String = when (route) {
     RouteSettings -> tr("Settings")
     RouteBackup -> tr("Backups")
     RouteAttestation -> tr("Key Check")
-    RouteModuleUpdates -> tr("Module Updates")
+    RouteModuleUpdates -> tr("Update")
     RouteModuleCatalog -> tr("Module Downloads")
     RouteModuleDownloads -> tr("Downloads")
     RouteDexopt -> tr("dex2oat Compile")
     RouteKeys -> tr("Keybox")
     RoutePreview -> tr("Install Preview")
     RouteLanguage -> tr("Language")
+    RouteTheme -> tr("Theme")
+    RouteRkp -> tr("RKP")
+    RouteKeyboxUpdate -> tr("Keybox update")
     RouteBuiltInRepo -> tr("Built-in repo")
     RouteOnlineSearch -> tr("Online Modules")
     RouteInstallLog -> tr("Install log")
@@ -942,5 +986,85 @@ private fun titleFor(route: String): String = when (route) {
         route.startsWith("$RouteModuleCategory:") -> tr("Module Downloads")
         route.startsWith("$RouteBuiltInCategory:") -> tr("Built-in repo")
         else -> route
+    }
+}
+
+/**
+ * Docked bottom bar used when `floatingBottomBar` is off: a flat, full-width, square-cornered
+ * surface with a hairline top edge. Opaque while Liquid Glass is off; translucent glass once it
+ * is enabled. Selection is shown with a soft tinted pill behind the icon.
+ */
+@Composable
+private fun DockedTabBar(
+    selectedIndex: Int,
+    items: ImmutableList<MochiTabItem>,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = MochiTheme.colorScheme
+    val glassActive = LocalMochiLiquidGlassActive.current
+    Column(
+        modifier
+            .fillMaxWidth()
+            // Opaque dock while Liquid Glass is off; translucent glass once it is enabled.
+            .glassSurfaceBackground(RectangleShape, scheme.surface)
+            .navigationBarsPadding()
+            .padding(top = 2.dp),
+    ) {
+        // Hairline top edge so the dock reads as a surface, not a floating card.
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(scheme.onSurface.copy(alpha = if (glassActive) 0.12f else 0.08f)),
+        )
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .selectableGroup()
+                .padding(horizontal = 4.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            items.forEachIndexed { index, item ->
+                val selected = index == selectedIndex
+                val tint = if (selected) scheme.primary else scheme.onSurfaceVariant
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(16.dp))
+                        .selectable(selected = selected, role = Role.Tab, onClick = { onSelect(index) })
+                        .padding(vertical = 3.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(
+                        Modifier
+                            .width(46.dp)
+                            .height(28.dp)
+                            .background(
+                                color = if (selected) scheme.primary.copy(alpha = 0.14f) else Color.Transparent,
+                                shape = RoundedCornerShape(14.dp),
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (selected) {
+                            (item.selectedIcon ?: item.icon)(tint)
+                        } else {
+                            item.icon(tint)
+                        }
+                    }
+                    Text(
+                        item.label,
+                        style = MochiTheme.textStyles.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = tint,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
+            }
+        }
     }
 }

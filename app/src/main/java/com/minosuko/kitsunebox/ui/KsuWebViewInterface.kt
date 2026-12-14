@@ -26,6 +26,9 @@ import java.io.File
  * Every method runs on the WebView's JavaBridge thread, so blocking root calls are acceptable here
  * (the same way the upstream managers implement it).
  */
+/** Module WebUI batch scripts (DB copies + sqlite3 sweeps) need far more than the 20s default. */
+private const val WEBUI_EXEC_TIMEOUT_MS = 90_000L
+
 class KsuWebViewInterface(
     private val context: Context,
     private val webView: WebView,
@@ -42,6 +45,19 @@ class KsuWebViewInterface(
 
     /** Nested `ksu.pm()` API, the multi-user-aware replacement for `listPackages`/`getPackagesInfo`. */
     private val pmApi = KsuPmInterface(context)
+
+    // KernelSU runs WebUI commands in the global mount namespace. A root shell in
+    // the app's namespace can still miss files hidden by Android's app-data isolation.
+    private val shellCommand by lazy {
+        val globalShell = arrayOf("su", "-mm", "-c")
+        val probe = runBlocking {
+            Shell.exec(globalShell + "id -u")
+        }
+        if (probe.ok && probe.out.trim() == "0") globalShell else arrayOf("su", "-c")
+    }
+
+    private suspend fun runWebUiCommand(script: String) =
+        Shell.exec(shellCommand + script, timeoutMs = WEBUI_EXEC_TIMEOUT_MS)
 
     /** Closes any file streams the page left open; call when the WebUI goes away. */
     fun dispose() {
@@ -68,7 +84,19 @@ class KsuWebViewInterface(
         val secondIsOptions = options != null && options.trimStart().startsWith("{")
         val callback = callbackFunc ?: options?.takeIf { !secondIsOptions }
         val cmdOptions = if (callbackFunc != null) options else options.takeIf { secondIsOptions }
-        val result = runBlocking { Shell.su(buildCommand(cmd.orEmpty(), cmdOptions)) }
+        // Module WebUIs (VD Google et al.) run long batch scripts - database copies plus dozens of
+        // sqlite3/grep queries - that comfortably exceed the app-wide 20s shell timeout; a timeout
+        // kills the process mid-script and surfaces as a bare "err 1" in the page. Give them 90s.
+        val script = buildCommand(cmd.orEmpty(), cmdOptions)
+        val result = runBlocking { runWebUiCommand(script) }
+        if (result.code != 0 && !benignFailure(script, result)) {
+            // Log the command head too: "exit=1" alone (e.g. `cat` on a missing file) is common and
+            // benign; the stderr + command make the real failures identifiable in Diagnostics.
+            DiagLog.warn(
+                "webui",
+                "exec exit=${result.code} cmd=${cmd.orEmpty().take(300)} err=${result.err.trim().take(300)}",
+            )
+        }
         if (!callback.isNullOrBlank()) {
             postJs(
                 "(function(){try{$callback(${result.code},${
@@ -99,14 +127,20 @@ class KsuWebViewInterface(
             }
         }
         if (callbackFunc.isNullOrBlank()) {
-            Thread { runCatching { runBlocking { Shell.su(buildCommand(built, options)) } } }
+            Thread { runCatching { runBlocking { runWebUiCommand(buildCommand(built, options)) } } }
                 .apply { isDaemon = true }
                 .start()
             return
         }
         val finalCommand = buildCommand(built, options)
         Thread {
-            val result = runBlocking { Shell.su(finalCommand) }
+            val result = runBlocking { runWebUiCommand(finalCommand) }
+            if (result.code != 0) {
+                DiagLog.warn(
+                    "webui",
+                    "spawn exit=${result.code} cmd=${finalCommand.take(300)} err=${result.err.trim().take(300)}",
+                )
+            }
             if (result.out.isNotEmpty()) {
                 postJs(
                     "(function(){try{$callbackFunc.stdout.emit('data',${JSONObject.quote(result.out)});return 'ok';" +
@@ -317,6 +351,15 @@ class KsuWebViewInterface(
             }
         }
     }
+
+    /**
+     * True for the routine "probe a file that may not exist yet" failures module WebUIs generate on
+     * purpose: the script silences its own stderr (`2>/dev/null`) and the module handles the
+     * non-zero exit (VDLiveUpdate's `cat journal.json` before the first update, and friends). They
+     * would otherwise spam Diagnostics with meaningless `exec exit=1` entries.
+     */
+    private fun benignFailure(script: String, result: com.minosuko.kitsunebox.core.ShellResult): Boolean =
+        result.err.isBlank() && script.contains("2>/dev/null")
 
     /** Builds `cd <cwd>; export k=v; <cmd>` from the KernelSU/APatch `options` JSON. */
     private fun buildCommand(cmd: String, options: String?): String {

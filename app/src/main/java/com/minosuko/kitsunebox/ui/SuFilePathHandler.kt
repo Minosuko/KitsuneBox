@@ -1,5 +1,6 @@
 package com.minosuko.kitsunebox.ui
 
+import android.util.LruCache
 import android.webkit.MimeTypeMap
 import android.webkit.WebResourceResponse
 import androidx.compose.ui.graphics.Color
@@ -42,13 +43,9 @@ class SuFilePathHandler(
     private val onInsetsRequested: (() -> Unit)? = null,
 ) : WebViewAssetLoader.PathHandler {
 
-    // ---- per-session asset cache ---------------------------------------------------------------
-    // Module files cannot change while a WebUI is open (the manager sits behind this full-screen
-    // activity), so caching them for the lifetime of this handler is safe and removes the biggest
-    // cost of serving: one serialized root round-trip per request.
-    private val cacheLock = Any()
-    private val cache = HashMap<String, ByteArray>()
-    private var cacheBytes = 0
+    private val cache = object : LruCache<String, ByteArray>(MAX_CACHE_BYTES) {
+        override fun sizeOf(key: String, value: ByteArray): Int = value.size
+    }
 
     override fun handle(path: String): WebResourceResponse {
         // A handler that throws makes `fetch()` reject. ReZygisk's page loader awaits every page
@@ -93,7 +90,7 @@ class SuFilePathHandler(
         val target = child(webRoot, relativePath) ?: return null
         val mime = guessMimeType(relativePath)
 
-        synchronized(cacheLock) { cache[relativePath] }?.let { return response(mime, it) }
+        cache.get(relativePath)?.let { return response(mime, it) }
 
         val bytes = runBlocking { Shell.suReadBytes(target.absolutePath) }
         if (bytes == null) {
@@ -102,7 +99,9 @@ class SuFilePathHandler(
             DiagLog.warn("webui", "could not read ${target.absolutePath} as root")
             return null
         }
-        remember(relativePath, bytes)
+        if (bytes.isNotEmpty() && bytes.size <= MAX_CACHED_FILE_BYTES) {
+            cache.put(relativePath, bytes)
+        }
         return response(mime, bytes)
     }
 
@@ -114,22 +113,6 @@ class SuFilePathHandler(
             if (isTextual(mime)) "utf-8" else null,
             ByteArrayInputStream(bytes),
         ).withHeaders()
-
-    /** Caches [bytes] for this session, bounded so a huge module webroot cannot balloon memory. */
-    private fun remember(key: String, bytes: ByteArray) {
-        if (bytes.isEmpty() || bytes.size > MAX_CACHED_FILE_BYTES) return
-        synchronized(cacheLock) {
-            if (cache.containsKey(key)) return
-            if (cacheBytes + bytes.size > MAX_CACHE_BYTES) {
-                // Webroots are far below the cap; when one crosses it, start over instead of
-                // tracking an eviction order.
-                cache.clear()
-                cacheBytes = 0
-            }
-            cache[key] = bytes
-            cacheBytes += bytes.size
-        }
-    }
 
     /**
      * Resolves [child] against [parent], rejecting `..` traversal but **allowing symlinks**: module

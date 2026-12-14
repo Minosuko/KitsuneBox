@@ -21,9 +21,26 @@ object KeyboxRepository {
 
     const val EVOKER_ID = "evoker"
     const val KOWX712_ID = "kowx712"
+    /** Pseudo source: prefer RKP-rooted keyboxes from any repository that tags them. */
+    const val RKP_ID = "rkp"
 
     const val EVOKER_TITLE = "evoker.qzz.io"
     const val KOWX712_TITLE = "keybox.kowx712.cc"
+    const val RKP_TITLE = "RKP"
+
+    fun sourceTitle(id: String): String = when (id) {
+        EVOKER_ID -> EVOKER_TITLE
+        KOWX712_ID -> KOWX712_TITLE
+        RKP_ID -> RKP_TITLE
+        else -> id
+    }
+
+    /** Fetches one repository's catalogue by source id. */
+    suspend fun loadSource(id: String): List<KeyboxItem> = when (id) {
+        EVOKER_ID -> loadEvoker()
+        KOWX712_ID -> loadKowx712()
+        else -> emptyList()
+    }
 
     private const val EVOKER_INDEX = "https://evoker.qzz.io/keys.json"
     private const val EVOKER_BASE = "https://evoker.qzz.io/"
@@ -96,6 +113,7 @@ object KeyboxRepository {
                 greenCount = green,
                 redCount = red,
                 hasGreenRating = true,
+                rkp = rootKind.equals("rkp", true),
                 detailParts = listOfNotNull(
                     rootKind.takeIf { it.isNotBlank() }
                         ?.let { if (it.equals("rkp", true)) "RKP" else it },
@@ -141,6 +159,7 @@ object KeyboxRepository {
                 status = status,
                 green = GreenRating.UNVERIFIED,
                 hasGreenRating = false,
+                rkp = isRkp,
                 detailParts = listOfNotNull(
                     if (isRkp) "RKP" else "Hardware",
                     certCount.takeIf { it > 0 }?.let { "$it${tr(" certificates")}" },

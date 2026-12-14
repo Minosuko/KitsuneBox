@@ -36,12 +36,12 @@ object ActiveMochiTheme {
  * Kitsune theme entry: wraps the mochi theme engine with [AppSettings] configuration.
  * Liquid glass: real iOS 26 recipes via `iosMaterials` (Kyant backdrop engine).
  * Text scale: [AppSettings.textScale] multiplies the system fontScale.
- * Backdrop: page content records into the shared layer backdrop; glass samples it.
+ * A backdrop is allocated only when glass is enabled.
  */
 @Composable
 fun KitsuneTheme(
     settings: AppSettings,
-    content: @Composable (MochiBackdrop) -> Unit,
+    content: @Composable (MochiBackdrop?) -> Unit,
 ) {
     val isDark = when (settings.darkMode) {
         DarkMode.SYSTEM -> isSystemInDarkTheme()
@@ -54,9 +54,10 @@ fun KitsuneTheme(
         DarkMode.DARK -> if (settings.monet) ColorSchemeMode.MonetDark else ColorSchemeMode.Dark
     }
     val controller = remember { ThemeController(mode) }
+    val defaultKeyColor = remember(controller) { controller.keyColor }
     androidx.compose.runtime.LaunchedEffect(mode, settings.keyColor) {
         controller.colorSchemeMode = mode
-        settings.keyColor?.let { controller.keyColor = androidx.compose.ui.graphics.Color(it) }
+        controller.keyColor = settings.keyColor?.let { Color(it) } ?: defaultKeyColor
     }
 
     val materials = iosMaterials(
@@ -107,7 +108,7 @@ fun KitsuneTheme(
         CompositionLocalProvider(
             LocalDensity provides Density(density.density, density.fontScale * settings.textScale),
         ) {
-            val backdrop = rememberMochiBackdrop()
+            val backdrop = if (settings.liquidGlass) rememberMochiBackdrop() else null
             CompositionLocalProvider(
                 LocalMochiBackdrop provides backdrop,
                 // 正文液态玻璃（分组卡片半透明、页面底色压薄）只跟着 Settings 里的开关走

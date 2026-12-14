@@ -73,7 +73,6 @@ fun BuiltInRepoScreen(
 ) {
     LaunchedEffect(Unit) {
         viewModel.loadBuiltInIndex()
-        viewModel.refreshBuiltInReleases()
     }
     val bi = state.builtIn
     val glassColors = glassListColors()

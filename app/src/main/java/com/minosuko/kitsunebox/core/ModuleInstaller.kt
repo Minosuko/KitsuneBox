@@ -1,4 +1,4 @@
-﻿package com.minosuko.kitsunebox.core
+package com.minosuko.kitsunebox.core
 
 import com.minosuko.kitsunebox.data.Http
 import com.minosuko.kitsunebox.i18n.tr
@@ -155,7 +155,7 @@ object ModuleInstaller {
                 moduleId = null,
                 moduleName = null,
                 rebootRequired = true,
-                message = tr("Installed, effective after reboot"),
+                message = tr("Installed"),
             )
         }
         onLog(LogLine("-- apd module install failed: ${res.brief()}", error = true))
@@ -175,7 +175,7 @@ object ModuleInstaller {
                 moduleId = null,
                 moduleName = null,
                 rebootRequired = true,
-                message = tr("Installed, effective after reboot"),
+                message = tr("Installed"),
             )
         }
         onLog(LogLine("-- magisk --install-module failed: ${res.brief()}", error = true))
@@ -195,7 +195,7 @@ object ModuleInstaller {
                 moduleId = null,
                 moduleName = null,
                 rebootRequired = true,
-                message = tr("Installed, effective after reboot"),
+                message = tr("Installed"),
             )
         }
         onLog(LogLine("-- ksud module install failed: ${res.brief()}", error = true))
@@ -257,7 +257,7 @@ object ModuleInstaller {
             onLog(LogLine("-- Module is active, staging an update"))
             val setup = Shell.su(
                 "mkdir -p ${shQuote(stagedDest)} && " +
-                    "cp -rf ${shQuote("$temp/.")} ${shQuote(stagedDest)} && " +
+                    "cp -rfp ${shQuote("$temp/.")} ${shQuote(stagedDest)} && " +
                     "touch ${shQuote("$stagedDest/update")} && rm -rf ${shQuote(temp)}",
             )
             if (!setup.ok) {
@@ -268,9 +268,12 @@ object ModuleInstaller {
             rebootRequired = true
         } else {
             onLog(LogLine("-- Installing to $dest"))
+            // `cp -p` keeps the permission bits unzip restored from the zip (service.sh /
+            // binaries keep their +x), so script-free modules stay fully functional.
             val setup = Shell.su(
                 "mkdir -p ${shQuote(dest)} && " +
-                    "cp -rf ${shQuote("$temp/.")} ${shQuote(dest)} && rm -rf ${shQuote(temp)}",
+                    "cp -rfp ${shQuote("$temp/.")} ${shQuote(dest)} && " +
+                    "chmod -R u+rwX,go+rX ${shQuote(dest)} 2>/dev/null; rm -rf ${shQuote(temp)}",
             )
             if (!setup.ok) {
                 Shell.su("rm -rf ${shQuote(temp)} ${shQuote(dest)}")
@@ -287,11 +290,7 @@ object ModuleInstaller {
             moduleId = moduleId,
             moduleName = moduleName,
             rebootRequired = rebootRequired,
-            message = if (rebootRequired) {
-                tr("Installed {0}, effective after reboot", moduleName)
-            } else {
-                tr("Installed {0}", moduleName)
-            },
+            message = tr("Installed {0}", moduleName),
         )
     }
 
@@ -322,12 +321,20 @@ object ModuleInstaller {
         // Provide the environment the root managers export, plus a ui_print stub that lands in the
         // install log instead of a dead recovery fd. Both `MODDIR` (Magisk/KSU) and `MODPATH`/`MODID`
         // (APatch) are exported so a script written for either convention works in the manual fallback.
+        // ARCH / API are what most scripts gate their behaviour on (VDGoogle and friends), and the
+        // set_perm stubs now honour the real 4-arg / 5-arg signatures instead of chmod-ing the
+        // owner name, which silently left binaries without their exec bits.
+        val abi = Shell.su("getprop ro.product.cpu.abi").out.trim().ifBlank { "arm64-v8a" }
+        val api = Shell.su("getprop ro.build.version.sdk").out.trim().ifBlank { "33" }
         val script =
             "MODID=${shQuote(dest.substringAfterLast('/'))}; MODDIR=${shQuote(dest)}; MODPATH=${shQuote(dest)};" +
                 "NVBASE=/data/adb; ZIPFILE=${shQuote(staged)}; TMPDIR=${shQuote(temp)}; OUTFD=1; BOOTMODE=true;" +
-                "MAGISK=true; KSU=false; APATCH=false;" +
-                "ui_print(){ echo \"[c]\\$*\"; }; set_perm(){ chmod \"\\$2\" \"\\$1\" 2>/dev/null || true; };" +
-                "set_perm_recursive(){ chmod -R \"\\$2\" \"\\$1\" 2>/dev/null || true; }; " +
+                "MAGISK=true; KSU=false; APATCH=false; ARCH=${shQuote(abi)}; API=${shQuote(api)};" +
+                "ui_print(){ echo \"[c]\\$*\"; };" +
+                "abort(){ echo \"[c]abort: \\$*\"; exit 1; };" +
+                "set_perm(){ chmod \"\\$4\" \"\\$1\" 2>/dev/null || true; chown \"\\$2:\\$3\" \"\\$1\" 2>/dev/null || true; };" +
+                "set_perm_recursive(){ chmod -R \"\\$4\" \"\\$1\" 2>/dev/null || true; " +
+                "find \"\\$1\" -type f -exec chmod \"\\$5\" {} \\; 2>/dev/null || true; }; " +
                 ". ${shQuote("$temp/customize.sh")} 2>&1"
         val res = Shell.suLive(script) { line -> onLog(LogLine(line)) }
         if (res.ok) return true

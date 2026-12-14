@@ -24,7 +24,6 @@ fun LanguageScreen(
     val glassColors = glassListColors()
     MochiLazyCompactTitleScaffold(
         title = tr("Language"),
-        subtitle = tr("The interface refreshes immediately after changing"),
         navigationIcon = navigationIcon,
     ) {
         mochiListSection(colors = glassColors, key = "languages") {

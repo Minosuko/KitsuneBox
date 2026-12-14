@@ -13,6 +13,7 @@ import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.util.LruCache
 import android.view.Gravity
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
@@ -35,10 +36,11 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.webkit.WebViewAssetLoader
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import com.minosuko.kitsunebox.R
 import com.minosuko.kitsunebox.core.DiagLog
 import com.minosuko.kitsunebox.core.PersistentRootShell
-import com.minosuko.kitsunebox.core.Shell
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -47,6 +49,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.math.roundToInt
 
 /**
@@ -69,7 +72,11 @@ class WebUiActivity : ComponentActivity() {
     private var webView: WebView? = null
     private var container: FrameLayout? = null
     private var webViewInterface: KsuWebViewInterface? = null
-    private var suFilePathHandler: SuFilePathHandler? = null
+
+    private var ksuDownloadInterface: KsuDownloadInterface? = null
+    private val iconCache = object : LruCache<String, ByteArray>(2 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: ByteArray): Int = value.size
+    }
 
     /** Whether the WebView may go back in its own history (system back then navigates the page). */
     private var webCanGoBack = false
@@ -119,10 +126,6 @@ class WebUiActivity : ComponentActivity() {
         // Loading placeholder until the WebView is wired up; replaced by setContentView below.
         setContentView(loadingView())
 
-        // Warm the persistent root shell while the WebView is being created, so the first file
-        // request does not also pay for the shell handshake (probe + PTY setup).
-        lifecycleScope.launch(Dispatchers.IO) { runCatching { Shell.su("true") } }
-
         lifecycleScope.launch { setupWebView() }
     }
 
@@ -138,19 +141,29 @@ class WebUiActivity : ComponentActivity() {
         } else {
             setTaskDescription(ActivityManager.TaskDescription.Builder().setLabel(appLabel.toString()).build())
         }
+        // Resolve the chooser while its WebView is still alive, then release the renderer view.
+        filePathCallback?.onReceiveValue(null)
+        filePathCallback = null
+        webView?.let { view ->
+            view.stopLoading()
+            view.removeJavascriptInterface("ksu")
+            view.removeJavascriptInterface("ksu_download")
+            container?.removeView(view)
+            view.destroy()
+        }
+        webView = null
+        container = null
+
         // Close any file streams the page left open.
         runCatching { webViewInterface?.dispose() }
         webViewInterface = null
+        runCatching { ksuDownloadInterface?.destroy() }
+        ksuDownloadInterface = null
         // Some pages call ksu.fullScreen(true) and never restore the bars themselves; without this
         // the status bar would stay hidden for the whole app after leaving the WebUI.
         KsuWebViewInterface.restoreSystemBars(this)
-        // Like APatch's SuFilePathHandler.close(): never leak the WebUI's root shell. Our handler
-        // reads every file through the app-wide persistent shell, so releasing it closes that.
-        runCatching { PersistentRootShell.close() }
-        suFilePathHandler = null
-        // Never leave a pending file-chooser callback (it would leak the launcher's result).
-        filePathCallback?.onReceiveValue(null)
-        filePathCallback = null
+        // An asset read may still hold the shell lock; don't wait on it on the UI thread.
+        Dispatchers.IO.dispatch(EmptyCoroutineContext) { PersistentRootShell.close() }
     }
 
     /** The temporary content view shown while the WebView is being set up (APatch shows a spinner). */
@@ -252,10 +265,11 @@ class WebUiActivity : ComponentActivity() {
                     insets = { insets },
                     colorScheme = ActiveMochiTheme.scheme,
                     onInsetsRequested = { enableInsets(true) },
-                ).also { suFilePathHandler = it },
+                ),
             )
             .build()
 
+        val documentStartScript = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
         val webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(
                 view: WebView,
@@ -292,6 +306,9 @@ class WebUiActivity : ComponentActivity() {
                 request: WebResourceRequest,
             ): WebResourceResponse? {
                 val url = request.url
+                // Blob downloads (ksu_download chunked path): serve the spooled file so the
+                // WebView's download manager can offer it with the right name.
+                BlobDownloadHandler.shouldInterceptRequest(request)?.let { return it }
                 // `ksu://icon/<pkg>`: module WebUIs request the app icon of a package (e.g. to show
                 // which app a rule applies to). Serve it as a PNG, like APatch does.
                 if (url.scheme.equals("ksu", ignoreCase = true) &&
@@ -299,7 +316,7 @@ class WebUiActivity : ComponentActivity() {
                 ) {
                     val pkg = url.path?.substring(1).orEmpty()
                     if (pkg.isNotBlank()) {
-                        iconResponse(this@WebUiActivity, pkg)?.let { return it }
+                        iconResponse(pkg)?.let { return it }
                     }
                 }
                 return assetLoader.shouldInterceptRequest(url)
@@ -307,6 +324,10 @@ class WebUiActivity : ComponentActivity() {
 
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                 webCanGoBack = view?.canGoBack() == true
+                // Older WebViews need the navigation hook to install the download helper.
+                if (!documentStartScript && url != null && url != "about:blank") {
+                    injectDownloadHelper()
+                }
                 super.doUpdateVisitedHistory(view, url, isReload)
             }
 
@@ -348,6 +369,18 @@ class WebUiActivity : ComponentActivity() {
             )
             webViewInterface = bridge
             addJavascriptInterface(bridge, "ksu")
+
+            // KernelSU `ksu_download` bridge: save small blobs to Downloads, spool big blobs
+            // through BlobDownloadHandler, open external links in the browser.
+            val downloadInterface = KsuDownloadInterface(this@WebUiActivity)
+            ksuDownloadInterface = downloadInterface
+            addJavascriptInterface(downloadInterface, "ksu_download")
+            setDownloadListener { url, _, _, _, _ ->
+                if (Uri.parse(url).host != "blob-download.kernelsu.internal") {
+                    downloadInterface.openExternal(url)
+                }
+            }
+
             setWebViewClient(webViewClient)
             webChromeClient = object : WebChromeClient() {
                 override fun onShowFileChooser(
@@ -389,6 +422,13 @@ class WebUiActivity : ComponentActivity() {
                 }
             }
             DiagLog.info("webui", "opened $moduleName ($moduleId) from $webRoot")
+            if (documentStartScript && downloadJs.isNotBlank()) {
+                WebViewCompat.addDocumentStartJavaScript(
+                    this,
+                    "if (window.top === window) { $downloadJs }",
+                    setOf("https://mui.kernelsu.org", "http://mui.kernelsu.org"),
+                )
+            }
             loadUrl("https://mui.kernelsu.org/index.html")
         }
     }
@@ -404,6 +444,46 @@ class WebUiActivity : ComponentActivity() {
                 container?.let { ViewCompat.requestApplyInsets(it) }
             }
         }
+    }
+
+    /**
+     * The bundled KernelSU `download.js` helper, injected after each navigation so `a[download]`
+     * clicks and blob URLs are routed through the `ksu_download` bridge.
+     */
+    private fun loadDownloadJs(): String = runCatching {
+        assets.open("webview/download.js").bufferedReader(Charsets.UTF_8).use { it.readText() }
+    }.getOrDefault("")
+
+    /** The bundled KernelSU `download.js`, read once and kept for repeated injection. */
+    private val downloadJs by lazy { loadDownloadJs() }
+
+    /**
+     * Injects the download helper into the current page. `evaluateJavascript` posts to the
+     * WebView's UI thread, so this also runs right after `loadUrl` without racing the page load.
+     */
+    private fun injectDownloadHelper() {
+        val js = downloadJs
+        if (js.isBlank()) return
+        runCatching { webView?.evaluateJavascript(js, null) }
+            .onFailure { DiagLog.warn("webui", "download helper injection failed: ${it.message}") }
+    }
+
+    /** Caches encoded icons for this WebUI; each response gets a fresh stream. */
+    private fun iconResponse(pkg: String): WebResourceResponse? {
+        val png = iconCache.get(pkg) ?: renderIcon(pkg)?.also { iconCache.put(pkg, it) }
+            ?: return null
+        return WebResourceResponse(
+            "image/png", null, 200, "OK",
+            mapOf("Access-Control-Allow-Origin" to "*"),
+            ByteArrayInputStream(png),
+        )
+    }
+
+    private fun renderIcon(pkg: String): ByteArray? {
+        val drawable = runCatching { packageManager.getApplicationIcon(pkg) }.getOrNull() ?: return null
+        val bitmap = drawable.toSquareBitmap(512, 512)
+        val output = ByteArrayOutputStream()
+        return if (bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) output.toByteArray() else null
     }
 
     companion object {
@@ -428,21 +508,6 @@ private fun pickedUris(resultCode: Int, data: Intent?): Array<Uri>? {
         data.data != null -> arrayOf(data.data!!)
         else -> null
     }
-}
-
-/** Renders the given package's launcher icon to PNG bytes, for the `ksu://icon/<pkg>` requests module WebUIs make. */
-private fun iconResponse(context: Context, pkg: String): WebResourceResponse? {
-    val drawable: Drawable = runCatching {
-        context.packageManager.getApplicationIcon(pkg)
-    }.getOrNull() ?: return null
-    val bitmap = drawable.toSquareBitmap(512, 512)
-    val out = ByteArrayOutputStream()
-    bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-    return WebResourceResponse(
-        "image/png", null, 200, "OK",
-        mapOf("Access-Control-Allow-Origin" to "*"),
-        ByteArrayInputStream(out.toByteArray()),
-    )
 }
 
 /** Converts any [Drawable] (including adaptive icons) into a square [Bitmap] of the requested size. */

@@ -79,7 +79,7 @@ MochiLazyCompactTitleScaffold(
                     subtitle = module?.moduleName ?: module?.installDir,
                     value = when {
                         state.scanning -> tr("Scanning")
-                        module?.installed == true -> module.version?.let { "v$it" } ?: tr("Installed")
+                        module?.installed == true -> module.version?.takeIf { it.isNotBlank() } ?: tr("Installed")
                         state.scan == null -> "-"
                         else -> tr("Not installed")
                     },
@@ -94,7 +94,7 @@ MochiLazyCompactTitleScaffold(
                             omkRunning -> tr("daemon running · its keybox takes precedence")
                             else -> tr("installed, daemon not running")
                         },
-                        value = omk.version?.let { "v$it" } ?: tr("Unknown"),
+                         value = omk.version?.takeIf { it.isNotBlank() } ?: tr("Unknown"),
                     )
                 }
             }

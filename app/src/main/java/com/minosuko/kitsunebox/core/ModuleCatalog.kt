@@ -1,11 +1,12 @@
 package com.minosuko.kitsunebox.core
 
 import android.content.Context
+import android.util.AtomicFile
+import com.minosuko.kitsunebox.data.GitHubReleases
 import com.minosuko.kitsunebox.data.Http
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -469,10 +470,10 @@ object ModuleCatalogStore {
 
     // ---------------------------------------------------------------- Latest version
 
+    @Synchronized
     fun loadReleases(context: Context): Map<String, ModuleRelease> = runCatching {
-        val file = releasesPath(context)
-        if (!file.isFile) return emptyMap()
-        val root = JSONObject(file.readText())
+        val file = AtomicFile(releasesPath(context))
+        val root = JSONObject(file.readFully().toString(Charsets.UTF_8))
         buildMap {
             root.keys().forEach { repo ->
                 val item = root.optJSONObject(repo) ?: return@forEach
@@ -481,45 +482,48 @@ object ModuleCatalogStore {
         }
     }.getOrDefault(emptyMap())
 
-    /** Only queries repos missing from the cache or already expired; with [force] true all are re-queried. */
+    private val releaseRefresh = Mutex()
+
+    /** Manual refresh revalidates eligible entries through the shared HTTP cache. */
     suspend fun refreshReleases(
         context: Context,
         repos: List<String>,
         force: Boolean,
         onProgress: ((done: Int, total: Int) -> Unit)? = null,
     ): Map<String, ModuleRelease> = withContext(Dispatchers.IO) {
-        val cached = loadReleases(context).toMutableMap()
-        val now = System.currentTimeMillis()
-        val targets = repos.distinct().filter { repo ->
-            force || cached[repo]?.let { now - it.fetchedAt > RELEASE_TTL_MS } != false
-        }
-        var done = 0
-        onProgress?.invoke(0, targets.size)
-        for (chunk in targets.chunked(4)) {
-            val results = coroutineScope {
-                chunk.map { repo -> async { repo to queryRelease(repo) } }.awaitAll()
+        releaseRefresh.withLock {
+            val cached = loadReleases(context).toMutableMap()
+            val now = System.currentTimeMillis()
+            val targets = repos.distinct().filter { repo ->
+                force || cached[repo]?.let { now - it.fetchedAt in 0 until RELEASE_TTL_MS } != true
             }
-            results.forEach { (repo, release) ->
-                cached[repo] = release
+            var done = 0
+            onProgress?.invoke(0, targets.size)
+            for (repo in targets) {
+                val release = queryRelease(context, repo, force)
+                if (release.tag.isNotBlank() || cached[repo]?.tag.isNullOrBlank()) {
+                    cached[repo] = release
+                }
                 done++
                 onProgress?.invoke(done, targets.size)
             }
-            saveReleases(context, cached)
+            if (targets.isNotEmpty()) saveReleases(context, cached)
+            cached.filterKeys { it in repos }
         }
-        saveReleases(context, cached)
-        cached.filterKeys { it in repos }
     }
 
-    private suspend fun queryRelease(repo: String): ModuleRelease {
+    private suspend fun queryRelease(context: Context, repo: String, manual: Boolean): ModuleRelease {
         return try {
-            toRelease(repo, fetchReleaseJson(repo))
-        } catch (t: Throwable) {
+            toRelease(repo, fetchReleaseJson(context, repo, manual))
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (t: Exception) {
             val message = t.message.orEmpty()
             ModuleRelease(
                 repo = repo,
                 fetchedAt = System.currentTimeMillis(),
                 error = when {
-                    message.contains("403") -> tr("GitHub API rate limit reached; try again later")
+                    t is GitHubReleases.RateLimited -> tr("GitHub API rate limit reached; try again later")
                     message.contains("404") -> tr("Repository or Release not found")
                     else -> tr("Query failed: {0}", t.javaClass.simpleName)
                 },
@@ -533,25 +537,9 @@ object ModuleCatalogStore {
      * The reason for not using `releases/latest`: on some repos (e.g. forks or projects that ship canary for a long time)
      * `latest` points to a very old version that does not match the actually maintained version line.
      */
-    /**
-     * GitHub's anonymous API quota is 60 requests/hour per IP; when it is exhausted the endpoints
-     * answer 403/429. surfacing that as a dedicated exception lets callers log a clear message
-     * instead of a generic download failure.
-     */
-    class GitHubRateLimitException :
-        Exception("GitHub API rate limit (60 requests/hour) exhausted; try again later")
-
-    private fun isRateLimited(t: Throwable): Boolean =
-        t is Http.HttpException && Regex("""HTTP (403|429)""").containsMatchIn(t.message.orEmpty())
-
-    private suspend fun fetchReleaseJson(repo: String): JSONObject {
-        val listText = runCatching {
-            Http.getText("https://api.github.com/repos/$repo/releases?per_page=20")
-        }.onFailure { t ->
-            if (isRateLimited(t)) throw GitHubRateLimitException()
-        }.getOrNull()
-        val list = listText?.let { runCatching { JSONArray(it) }.getOrNull() }
-        if (list != null && list.length() > 0) {
+    private suspend fun fetchReleaseJson(context: Context, repo: String, manual: Boolean): JSONObject {
+        val list = JSONArray(GitHubReleases.get(context, repo, manual, list = true))
+        if (list.length() > 0) {
             val all = (0 until list.length())
                 .mapNotNull { list.optJSONObject(it) }
                 .filter { !it.optBoolean("draft") }
@@ -559,7 +547,7 @@ object ModuleCatalogStore {
             val chosen = all.firstOrNull { !it.optBoolean("prerelease") } ?: all.firstOrNull()
             if (chosen != null) return chosen
         }
-        return JSONObject(Http.getText("https://api.github.com/repos/$repo/releases/latest"))
+        throw Http.HttpException("HTTP 404")
     }
 
     private fun toRelease(repo: String, json: JSONObject): ModuleRelease {
@@ -619,6 +607,7 @@ object ModuleCatalogStore {
         )
     }
 
+    @Synchronized
     private fun saveReleases(context: Context, releases: Map<String, ModuleRelease>) {
         val root = JSONObject()
         releases.forEach { (repo, release) ->
@@ -638,7 +627,17 @@ object ModuleCatalogStore {
                 }
             })
         }
-        runCatching { releasesPath(context).writeText(root.toString()) }
+        runCatching {
+            val file = AtomicFile(releasesPath(context))
+            val out = file.startWrite()
+            try {
+                out.write(root.toString().toByteArray(Charsets.UTF_8))
+                file.finishWrite(out)
+            } catch (failure: java.io.IOException) {
+                file.failWrite(out)
+                throw failure
+            }
+        }
     }
 
     fun assetTtlMs(): Long = ASSET_TTL_MS

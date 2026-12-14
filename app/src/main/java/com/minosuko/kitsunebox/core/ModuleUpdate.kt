@@ -1,5 +1,7 @@
 package com.minosuko.kitsunebox.core
 
+import com.minosuko.kitsunebox.data.GitHubReleases
+
 import android.content.Context
 import com.minosuko.kitsunebox.data.Http
 import kotlinx.coroutines.Dispatchers
@@ -41,6 +43,8 @@ data class InstalledModule(
     val pendingRemove: Boolean = false,
     /** True when this module was installed this boot session and has not been activated by a reboot yet. */
     val awaitingReboot: Boolean = false,
+    /** File identity from the module scan, so replacing a banner invalidates its cached bitmap. */
+    val bannerRevision: String? = null,
 )
 
 /** A piece of update information obtained by comparing updateJson with the GitHub Release. */
@@ -89,7 +93,11 @@ object ModuleUpdateChecker {
               elif [ -d "${'$'}{f%/*}/webui" ]; then echo "PROP_WEBUI|1"; echo "PROP_WEBUI_DIR|${'$'}{f%/*}/webui"
               else echo "PROP_WEBUI|0"; fi
               for b in "${'$'}{f%/*}/banner.png" "${'$'}{f%/*}/banner.webp" "${'$'}{f%/*}/webroot/banner.png" "${'$'}{f%/*}/webui/banner.png"; do
-                if [ -f "${'$'}b" ]; then echo "PROP_BANNER|${'$'}b"; break; fi
+                if [ -f "${'$'}b" ]; then
+                  echo "PROP_BANNER|${'$'}b"
+                  echo "PROP_BANNER_REV|${'$'}(stat -L -c '%y:%s:%i' "${'$'}b" 2>/dev/null)"
+                  break
+                fi
               done
               echo "PROP_END"
             done
@@ -104,6 +112,7 @@ object ModuleUpdateChecker {
         var hasWebUi = false
         var webUiDir: String? = null
         var bannerPath: String? = null
+        var bannerRevision: String? = null
         var actionPath: String? = null
         var pendingRemove = false
         val props = mutableMapOf<String, String>()
@@ -115,6 +124,7 @@ object ModuleUpdateChecker {
                     hasWebUi = false
                     webUiDir = null
                     bannerPath = null
+                    bannerRevision = null
                     actionPath = null
                     pendingRemove = false
                     props.clear()
@@ -144,6 +154,10 @@ object ModuleUpdateChecker {
                     bannerPath = line.substringAfter("PROP_BANNER|").trim().ifBlank { null }
                 }
 
+                line.startsWith("PROP_BANNER_REV|") -> {
+                    bannerRevision = line.substringAfter("PROP_BANNER_REV|").trim().ifBlank { null }
+                }
+
                 line == "PROP_END" -> {
                     val id = props["id"].orEmpty().ifBlank {
                         currentPath?.substringBeforeLast('/')?.substringAfterLast('/').orEmpty()
@@ -162,6 +176,7 @@ object ModuleUpdateChecker {
                             hasWebUi = hasWebUi,
                             webUiDir = webUiDir,
                             bannerPath = bannerPath,
+                            bannerRevision = bannerRevision,
                             hasAction = actionPath != null,
                             actionPath = actionPath,
                             pendingRemove = pendingRemove,
@@ -187,7 +202,9 @@ object ModuleUpdateChecker {
      * "couldn't read" is never treated as "there is an update".
      */
     suspend fun check(
+        context: Context,
         modules: List<InstalledModule>,
+        manual: Boolean,
         /** Called back once for each module checked (done, total), used for the live progress in the UI. */
         onProgress: ((done: Int, total: Int) -> Unit)? = null,
     ): List<ModuleUpdateItem> = withContext(Dispatchers.IO) {
@@ -198,7 +215,7 @@ object ModuleUpdateChecker {
         val items = coroutineScope {
             modules.map { module ->
                 async {
-                    val item = resolve(module)
+                    val item = resolve(context, module, manual)
                     onProgress?.invoke(done.incrementAndGet(), total)
                     item
                 }
@@ -218,7 +235,7 @@ object ModuleUpdateChecker {
         else -> 2
     }
 
-    private suspend fun resolve(module: InstalledModule): ModuleUpdateItem {
+    private suspend fun resolve(context: Context, module: InstalledModule, manual: Boolean): ModuleUpdateItem {
         if (module.updateJson.isNullOrBlank()) {
             return ModuleUpdateItem(module, error = tr("The module provides no updateJson; updates cannot be checked automatically"))
         }
@@ -233,7 +250,9 @@ object ModuleUpdateChecker {
             jsonVersion = json.optString("version").takeIf { it.isNotBlank() }
             jsonCode = json.optString("versionCode").toLongOrNull()
             jsonZip = json.optString("zipUrl").takeIf { it.startsWith("http") }
-        } catch (t: Throwable) {
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (t: Exception) {
             jsonError = tr("Failed to read updateJson: {0}: {1}", t.javaClass.simpleName, t.message)
             DiagLog.warn("update", tr("{0} updateJson failed: {1}", module.id, t.message))
         }
@@ -246,7 +265,7 @@ object ModuleUpdateChecker {
         val repo = repoOf(module.updateJson) ?: jsonZip?.let(::repoOf)
         if (repo != null) {
             try {
-                val text = Http.getText("https://api.github.com/repos/$repo/releases/latest")
+                val text = GitHubReleases.get(context, repo, manual)
                 val release = JSONObject(text)
                 releaseTag = release.optString("tag_name").takeIf { it.isNotBlank() }
                 releaseUrl = release.optString("html_url").takeIf { it.isNotBlank() }
@@ -261,12 +280,12 @@ object ModuleUpdateChecker {
                         }
                     }
                 }
-            } catch (t: Throwable) {
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (t: Exception) {
                 // GitHub is only a cross-check; its failure does not overwrite the updateJson result.
                 // Surface the anonymous-quota case distinctly so users understand the silent result.
-                if (t is com.minosuko.kitsunebox.data.Http.HttpException &&
-                    Regex("""HTTP (403|429)""").containsMatchIn(t.message.orEmpty())
-                ) {
+                if (t is GitHubReleases.RateLimited) {
                     DiagLog.warn("update", tr("{0} GitHub API rate limited; skipping cross-check", module.id))
                 } else {
                     DiagLog.warn("update", tr("{0} GitHub Release query failed: {1}", module.id, t.message))
@@ -274,9 +293,11 @@ object ModuleUpdateChecker {
             }
         }
 
-        val latestVersion = releaseTag ?: jsonVersion ?: releaseNote
+        val jsonIsNewer = jsonVersion != null && releaseTag != null &&
+            (compareVersions(jsonVersion, releaseTag) ?: 0) > 0
+        val latestVersion = if (jsonIsNewer) jsonVersion else releaseTag ?: jsonVersion ?: releaseNote
         val latestCode = jsonCode
-        val zip = releaseZip ?: jsonZip
+        val zip = if (jsonIsNewer) jsonZip else releaseZip ?: jsonZip
         val sources = buildList {
             if (jsonVersion != null || jsonZip != null) add("updateJson")
             if (releaseTag != null || releaseZip != null) add("GitHub Release")

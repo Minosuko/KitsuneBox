@@ -1,32 +1,42 @@
 ﻿package com.minosuko.kitsunebox.ui
 
+import android.os.Build
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.minosuko.kitsunebox.AppState
 import com.minosuko.kitsunebox.AppViewModel
@@ -36,27 +46,21 @@ import kotlinx.coroutines.delay
 import ui.feice.mochi.basic.MochiBarGroup
 import ui.feice.mochi.basic.MochiBarGroupItem
 import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.basic.MochiSwitch
 import ui.feice.mochi.basic.Text
-import ui.feice.mochi.effect.elastic.mochiPressDeform
-import ui.feice.mochi.effect.glow.mochiPressGlow
-import ui.feice.mochi.effect.glow.rememberMochiGlowState
 import ui.feice.mochi.icons.MochiIconStyle
 import ui.feice.mochi.icons.MochiIonicon
-import ui.feice.mochi.list.MochiListCard
-import ui.feice.mochi.list.MochiListDefaults
-import ui.feice.mochi.list.MochiListRow
-import ui.feice.mochi.list.MochiListStatusChip
 import ui.feice.mochi.navigation.LocalMochiBottomBarInset
 import ui.feice.mochi.navigation.MochiLazyLargeTitleScaffold
 import ui.feice.mochi.navigation.mochiNavSource
 import com.minosuko.kitsunebox.i18n.tr
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.theme.MochiTheme
-import ui.feice.mochi.theme.MochiDefaults
 
 // Keep in sync with nav.push(..., from = ...) in KitsuneBoxApp, used for the open transition.
 private const val SourceEnvironment = "home/environment"
 private const val SourceModule = "home/module"
+private const val SourceCurrentKeybox = "home/current-keybox"
 private const val SourceDiagnostics = "home/diagnostics"
 private const val SourceAttestation = "home/attestation"
 private const val SourceModuleUpdates = "home/module-updates"
@@ -68,20 +72,20 @@ fun HomeScreen(
     viewModel: AppViewModel,
     onOpenEnvironment: () -> Unit,
     onOpenModule: () -> Unit,
+    onOpenCurrentKeybox: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     onOpenAttestation: () -> Unit,
     onOpenModuleUpdates: () -> Unit,
     onOpenDexopt: () -> Unit,
-    onOpenAbout: () -> Unit,
 ) {
     val root = state.root
     val module = state.scan?.module
     val scheme = MochiTheme.colorScheme
     val listState = rememberLazyListState()
-    val canScroll = listState.canScrollForward || listState.canScrollBackward
+    val canScroll by remember(listState) {
+        derivedStateOf { listState.canScrollForward || listState.canScrollBackward }
+    }
     val libraryRefresh: (suspend () -> Unit)? = if (canScroll) ({ viewModel.refreshAll() }) else null
-    val cardColor = glassListColors().container
-    val cardCorner = MochiListDefaults.SectionCorner
 
     ShortContentPullRefresh(
         enabled = !canScroll,
@@ -101,7 +105,7 @@ fun HomeScreen(
                     // Only start the infinite animation while checking; when idle, no per-frame recomposition is produced.
                     if (state.rootChecking) {
                         val spin = rememberInfiniteTransition(label = "refresh")
-                        val angle by spin.animateFloat(
+                        val angle = spin.animateFloat(
                             initialValue = 0f,
                             targetValue = 360f,
                             animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing)),
@@ -110,132 +114,74 @@ fun HomeScreen(
                         MochiIonicon(
                             "refresh",
                             contentDescription = tr("Check again"),
-                            modifier = Modifier.rotate(angle),
+                            modifier = Modifier.graphicsLayer { rotationZ = angle.value },
                         )
                     } else {
                         MochiIonicon("refresh", contentDescription = tr("Check again"))
                     }
                 }
-                MochiBarGroupItem(
-                    onClick = onOpenAbout,
-                    navId = "home.actions",
-                    contentKey = "about",
-                ) { MochiIonicon("information-circle", contentDescription = tr("About")) }
             }
         },
         onRefresh = libraryRefresh,
         listState = listState,
     ) {
-        // Root permission keeps the full-width card (with the status pill and the blurred value transition).
-        item(key = "root-card") {
-            MochiListCard(modifier = Modifier.mochiNavSource(SourceEnvironment, cardCorner, cardColor).liquidGlassSheen(cardCorner), colors = glassListColors()) {
-                MochiListRow(
-                    title = tr("Root permission"),
-                    subtitle = when {
-                        state.rootChecking -> tr("Requesting authorization from the Root manager…")
-                        root?.granted == true -> root.uid ?: tr("Obtained root shell")
-                        else -> root?.message ?: tr("Not checked yet")
-                    },
-                    value = when {
-                        state.rootChecking -> tr("Checking")
-                        root?.granted == true -> tr("Authorized")
-                        else -> tr("Not authorized")
-                    },
-                    leading = { MochiIonicon("shield-checkmark", style = MochiIconStyle.Filled) },
-                    chevron = true,
-                    status = {
-                        if (!state.rootChecking) {
-                            val granted = root?.granted == true
-                            MochiListStatusChip(
-                                text = if (granted) tr("Available") else tr("Restricted"),
-                                containerColor = if (granted) {
-                                    scheme.primaryContainer
-                                } else {
-                                    scheme.errorContainer
-                                },
-                                contentColor = if (granted) {
-                                    scheme.onPrimaryContainer
-                                } else {
-                                    scheme.onErrorContainer
-                                },
-                            )
-                        }
-                    },
-                    onClick = onOpenEnvironment,
+        // Combined status hero: root permission and the current keybox lifetime in one card.
+        // Two click targets: the Root Status row opens the environment page, the keybox section
+        // opens the Tricky Store module page.
+        item(key = "status-hero") {
+            HomeStatusCard(
+                checking = state.rootChecking,
+                granted = root?.granted == true,
+                subtitle = when {
+                    state.rootChecking -> tr("Requesting authorization from the Root manager…")
+                    root?.granted == true -> root.manager.ifBlank { tr("Obtained root shell") }
+                    else -> root?.message ?: tr("Not checked yet")
+                },
+                expiry = state.currentMeta?.earliestExpiry,
+                onClick = onOpenEnvironment,
+                onOpenModule = onOpenCurrentKeybox,
+            )
+        }
+
+        // Give the hardware details more width than the update count.
+        item(key = "bento-row-1") {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                HomeDeviceTile(Modifier.weight(1.15f).fillMaxHeight())
+                HomeUpdateTile(
+                    modifier = Modifier.weight(0.85f).fillMaxHeight(),
+                    loading = state.moduleUpdates.loading,
+                    count = state.moduleUpdates.items.count { it.hasUpdate } +
+                        if (state.appUpdate.available) 1 else 0,
+                    onClick = onOpenModuleUpdates,
                 )
             }
         }
 
-        // Remaining lifetime of the current keybox: seconds-level countdown plus a gradient bar,
-        // which is far easier to read than a plain expiry date.
-        state.currentMeta?.earliestExpiry?.let { expiry ->
-            item(key = "keybox-expiry") {
-                val now by produceState(System.currentTimeMillis()) {
-                    while (true) {
-                        delay(1_000)
-                        value = System.currentTimeMillis()
-                    }
-                }
-                MochiListCard(colors = glassListColors()) {
-                    Column {
-                        MochiListRow(
-                            title = tr("Current keybox"),
-                            subtitle = tr("Expires {0}", formatDate(expiry)),
-                            leading = { MochiIonicon("time") },
-                        )
-                        ExpiryGauge(
-                            expiresAt = expiry,
-                            nowMs = now,
-                            modifier = Modifier
-                                .padding(horizontal = 18.dp)
-                                .padding(bottom = 14.dp),
-                        )
-                    }
-                }
-            }
-        }
-
-        // Module-update notification (full-width card): placed right below the Root permission card. Always visible; tap to open the update page.
-        val updates = state.moduleUpdates
-        val availableUpdates = updates.items.count { it.hasUpdate }
-        item(key = "module-updates-card") {
-                MochiListCard(modifier = Modifier.mochiNavSource(SourceModuleUpdates, cardCorner, cardColor).liquidGlassSheen(cardCorner), colors = glassListColors()) {
-                    MochiListRow(
-                        title = tr("Module Updates"),
-                        subtitle = when {
-                            updates.loading -> tr("Checking for updates…")
-                            availableUpdates > 0 -> tr("{0} module(s) have updates available", availableUpdates)
-                            else -> tr("Checked, everything is up to date")
-                        },
-                        value = if (availableUpdates > 0) tr("{0} updates", availableUpdates) else null,
-                        leading = { MochiIonicon("cloud-download", style = MochiIconStyle.Filled) },
-                        chevron = true,
-                        status = {
-                            if (availableUpdates > 0) {
-                                MochiListStatusChip(
-                                    text = tr("Update available"),
-                                    containerColor = scheme.primaryContainer,
-                                    contentColor = scheme.onPrimaryContainer,
-                                )
-                            }
-                        },
-                        onClick = onOpenModuleUpdates,
-                    )
-                }
-            }
-
-        // The remaining entries become rectangular cards like on the demo home page, two per row.
-        item(key = "grid-1") {
+        item(key = "module-tools") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                tr("Tools"),
+                style = MochiTheme.textStyles.titleSmall,
+                color = scheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
             Row(
-                Modifier.fillMaxWidth(),
+                Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 HomeGridCard(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
                     // Reflect whichever backend is present: both installed shows "TS + OMK",
                     // OMK-only shows Oh My Keymint, nothing shows the fallback label.
                     title = when {
-                        module?.installed == true && state.scan?.omk != null -> "TS + OMK"
+                        module?.installed == true && state.scan.omk != null -> "TS + OMK"
                         module?.installed == true -> "Tricky Store"
                         state.scan?.omk != null -> "Oh My Keymint"
                         else -> tr("Not recognized")
@@ -259,7 +205,7 @@ fun HomeScreen(
                 )
                 val attestation = state.attestation
                 HomeGridCard(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
                     title = tr("Key Check"),
                     summary = when {
                         state.attestationRunning -> tr("Checking…")
@@ -308,17 +254,23 @@ fun HomeScreen(
                     onClick = onOpenAttestation,
                 )
             }
+            }
         }
 
-        item(key = "grid-3") {
+        item(key = "device-tools") {
             val dexoptUi = state.dexopt
             val savedJob = dexoptUi.savedJob
             Row(
-                Modifier.fillMaxWidth(),
+                Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                HomeGridCard(
-                    modifier = Modifier.weight(1f),
+                val entries = DiagLog.entries.collectAsState()
+                val logCount by remember(entries) { derivedStateOf { entries.value.size } }
+                HomeToolTile(
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    icon = "flash",
                     title = tr("dex2oat Compile"),
                     summary = when {
                         dexoptUi.runtime.running ->
@@ -329,23 +281,23 @@ fun HomeScreen(
                             tr("Last run incomplete · {0} remaining", savedJob.remaining().size)
                         else -> tr("Not compiled · tap to start")
                     },
-                    icon = "flash",
-                    iconContainer = scheme.primaryContainer,
-                    iconContent = scheme.onPrimaryContainer,
-                    sourceKey = SourceDexopt,
+                    navSource = SourceDexopt,
                     onClick = onOpenDexopt,
                 )
-                HomeGridCard(
-                    modifier = Modifier.weight(1f),
-                    title = tr("Diagnostics"),
-                    summary = tr("{0} log entries", DiagLog.entries.collectAsState().value.size),
+                HomeToolTile(
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
                     icon = "document-text",
-                    iconContainer = scheme.primaryContainer,
-                    iconContent = scheme.onPrimaryContainer,
-                    sourceKey = SourceDiagnostics,
+                    title = tr("Diagnostics"),
+                    summary = tr("{0} log entries", logCount),
+                    navSource = SourceDiagnostics,
                     onClick = onOpenDiagnostics,
                 )
             }
+        }
+
+        // Bento row 4: developer switches as one full-width tile.
+        item(key = "developer-card") {
+            HomeDeveloperTile(state, viewModel)
         }
 
         // Leave room at the bottom for the bottom-bar height plus extra spacing, so the last row of cards does not overlap the bottom tab bar.
@@ -357,10 +309,434 @@ fun HomeScreen(
 }
 
 /**
- * Pattern from the demo home page's `CatalogCard`: rounded container + icon block + title/description, with press deformation, press highlight and
- * a container-source marker for the open transition. Uses Rows two-per-group instead of a nested LazyVerticalGrid, so the large-title scaffold
- * and pull-to-refresh are not broken.
+ * Combined top card: root access and the current keybox lifetime. A single hero keeps the two most
+ * important status signals together instead of spreading them over two separate cards.
  */
+@Composable
+private fun HomeStatusCard(
+    checking: Boolean,
+    granted: Boolean,
+    subtitle: String,
+    expiry: Long?,
+    onClick: () -> Unit,
+    onOpenModule: () -> Unit,
+) {
+    val scheme = MochiTheme.colorScheme
+    val textStyles = MochiTheme.textStyles
+    val shape = MochiTheme.shapes.extraLarge
+    val background = glassContainerColor()
+    val statusContainer = when {
+        checking -> scheme.surfaceVariant
+        granted -> scheme.primaryContainer
+        else -> scheme.errorContainer
+    }
+    val statusContent = when {
+        checking -> scheme.onSurfaceVariant
+        granted -> scheme.onPrimaryContainer
+        else -> scheme.onErrorContainer
+    }
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .mochiNavSource(SourceEnvironment, 28.dp, background)
+            .homeTileSurface()
+            .padding(16.dp),
+    ) {
+        // Root status row: opens the environment page.
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(MochiTheme.shapes.large)
+                .clickable(onClick = onClick),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier
+                    .size(44.dp)
+                    .background(
+                        if (granted) scheme.primaryContainer else scheme.surfaceVariant,
+                        MochiTheme.shapes.large,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                MochiIonicon(
+                    "shield-checkmark",
+                    style = MochiIconStyle.Filled,
+                    size = 26.dp,
+                    tint = if (granted) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(tr("Root Status"), style = textStyles.titleMedium)
+                Text(
+                    subtitle,
+                    style = textStyles.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                    maxLines = 2,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            StatusPill(
+                text = when {
+                    checking -> tr("Checking")
+                    granted -> tr("Authorized")
+                    else -> tr("Not authorized")
+                },
+                containerColor = statusContainer,
+                contentColor = statusContent,
+            )
+        }
+
+        if (expiry != null) {
+            Spacer(Modifier.height(12.dp))
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(scheme.onSurface.copy(alpha = 0.08f)),
+            )
+            Spacer(Modifier.height(10.dp))
+            // Current keybox section: opens the Tricky Store module page, not the environment page.
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .mochiNavSource(SourceCurrentKeybox, 16.dp, background)
+                    .clip(MochiTheme.shapes.large)
+                    .clickable(onClick = onOpenModule)
+                    .padding(vertical = 4.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            tr("Current keybox"),
+                            style = textStyles.footnote,
+                            color = scheme.onSurfaceVariant,
+                        )
+                        Text(
+                            tr("Expires {0}", formatDate(expiry)),
+                            style = textStyles.bodyMedium,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                    MochiIonicon(
+                        "chevron-forward",
+                        size = 18.dp,
+                        tint = scheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                KeyboxExpiryGauge(expiry)
+            }
+        }
+    }
+}
+
+/** Seconds-level expiry countdown; isolated so only this block recomposes every second. */
+@Composable
+private fun KeyboxExpiryGauge(expiry: Long) {
+    val now by produceState(System.currentTimeMillis(), expiry) {
+        value = System.currentTimeMillis()
+        while (value < expiry) {
+            delay(minOf(1_000, expiry - value))
+            value = System.currentTimeMillis()
+        }
+    }
+    ExpiryGauge(
+        expiresAt = expiry,
+        nowMs = now,
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+/**
+ * Shared Bento tile surface, with an optional open-transition source marker.
+ */
+@Composable
+private fun BentoTile(
+    modifier: Modifier,
+    navSource: String? = null,
+    onClick: (() -> Unit)? = null,
+    content: @Composable () -> Unit,
+) {
+    val shape = MochiTheme.shapes.extraLarge
+    val background = glassContainerColor()
+    var surface = modifier
+    if (navSource != null) surface = surface.mochiNavSource(navSource, 28.dp, background)
+    surface = surface.homeTileSurface()
+    if (onClick != null) {
+        surface = surface.clip(shape).clickable(onClick = onClick)
+    }
+    Box(surface) { content() }
+}
+
+@Composable
+private fun Modifier.homeTileSurface(): Modifier {
+    val shape = MochiTheme.shapes.extraLarge
+    val surface = glassSurfaceBackground(shape, glassContainerColor())
+    return if (LocalMochiLiquidGlassActive.current) surface else {
+        surface.border(1.dp, MochiTheme.colorScheme.onSurface.copy(alpha = 0.06f), shape)
+    }
+}
+
+/** Bento tile: device model, Android version and kernel stacked compactly. */
+@Composable
+private fun HomeDeviceTile(modifier: Modifier) {
+    val scheme = MochiTheme.colorScheme
+    val textStyles = MochiTheme.textStyles
+    val deviceName = remember {
+        val maker = Build.MANUFACTURER.replaceFirstChar { it.uppercase() }
+        if (maker.isBlank()) Build.MODEL else "$maker ${Build.MODEL}"
+    }
+    BentoTile(modifier.heightIn(min = 128.dp)) {
+        Column(Modifier.fillMaxSize().padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .size(36.dp)
+                        .background(scheme.primaryContainer, MochiTheme.shapes.medium),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    MochiIonicon(
+                        "phone-portrait",
+                        style = MochiIconStyle.Filled,
+                        tint = scheme.onPrimaryContainer,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Text(tr("Device"), style = textStyles.footnote, color = scheme.onSurfaceVariant)
+            }
+            Spacer(Modifier.weight(1f))
+            Text(
+                deviceName,
+                style = textStyles.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
+                style = textStyles.footnote,
+                color = scheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 3.dp),
+            )
+            Text(
+                System.getProperty("os.version")?.takeIf { it.isNotBlank() } ?: "—",
+                style = textStyles.footnote,
+                color = scheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
+    }
+}
+
+/** Bento tile: pending updates with a big count; tap opens the unified update page. */
+@Composable
+private fun HomeUpdateTile(
+    modifier: Modifier,
+    loading: Boolean,
+    count: Int,
+    onClick: () -> Unit,
+) {
+    val scheme = MochiTheme.colorScheme
+    val textStyles = MochiTheme.textStyles
+    BentoTile(modifier.heightIn(min = 128.dp), navSource = SourceModuleUpdates, onClick = onClick) {
+        Column(Modifier.fillMaxSize().padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .size(36.dp)
+                        .background(scheme.primaryContainer, MochiTheme.shapes.medium),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    MochiIonicon(
+                        "cloud-download",
+                        style = MochiIconStyle.Filled,
+                        tint = scheme.onPrimaryContainer,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Text(tr("Update"), style = textStyles.footnote, color = scheme.onSurfaceVariant)
+                Spacer(Modifier.weight(1f))
+                if (count > 0) {
+                    Box(
+                        Modifier
+                            .size(8.dp)
+                            .background(scheme.primary, CircleShape),
+                    )
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            Text(
+                when {
+                    loading -> "…"
+                    count > 0 -> count.toString()
+                    else -> "✓"
+                },
+                style = textStyles.titleLarge,
+            )
+            Text(
+                when {
+                    loading -> tr("Checking for updates…")
+                    count > 0 -> tr("{0} update(s) available", count)
+                    else -> tr("Up to date")
+                },
+                style = textStyles.footnote,
+                color = scheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 3.dp),
+            )
+        }
+    }
+}
+
+/** Bento tile: compact horizontal tool entry — icon block, one-line status, chevron. */
+@Composable
+private fun HomeToolTile(
+    modifier: Modifier,
+    icon: String,
+    title: String,
+    summary: String,
+    navSource: String,
+    onClick: () -> Unit,
+) {
+    val scheme = MochiTheme.colorScheme
+    val textStyles = MochiTheme.textStyles
+    BentoTile(modifier.heightIn(min = 92.dp), navSource = navSource, onClick = onClick) {
+        Row(
+            Modifier
+                .fillMaxSize()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier
+                    .size(30.dp)
+                    .background(scheme.primaryContainer, MochiTheme.shapes.medium),
+                contentAlignment = Alignment.Center,
+            ) {
+                MochiIonicon(
+                    icon,
+                    style = MochiIconStyle.Filled,
+                    tint = scheme.onPrimaryContainer,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, style = textStyles.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(
+                    summary,
+                    style = textStyles.footnote,
+                    color = scheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+            MochiIonicon(
+                "chevron-forward",
+                tint = scheme.onSurfaceVariant,
+                modifier = Modifier.size(15.dp),
+            )
+        }
+    }
+}
+
+/** Bento tile: developer options and USB debugging switches, full width. */
+@Composable
+private fun HomeDeveloperTile(state: AppState, viewModel: AppViewModel) {
+    val scheme = MochiTheme.colorScheme
+    val granted = state.root?.granted == true
+    BentoTile(Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+            HomeDeveloperRow(
+                icon = "construct",
+                title = tr("Developer options"),
+                status = when {
+                    !granted -> tr("Requires root")
+                    state.developer.enabled == null -> tr("Not checked yet")
+                    state.developer.enabled == true -> tr("Enabled")
+                    else -> tr("Disabled")
+                },
+                checked = state.developer.enabled == true,
+                enabled = granted && !state.developer.busy && state.developer.enabled != null,
+                onToggle = { viewModel.setDeveloperOptions(it) },
+            )
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(scheme.onSurface.copy(alpha = 0.06f)),
+            )
+            HomeDeveloperRow(
+                icon = "bug",
+                title = tr("USB debugging"),
+                status = when {
+                    !granted -> tr("Requires root")
+                    state.developer.usbDebugging == null -> tr("Not checked yet")
+                    state.developer.usbDebugging == true -> tr("Enabled")
+                    else -> tr("Disabled")
+                },
+                checked = state.developer.usbDebugging == true,
+                enabled = state.developer.enabled == true &&
+                    !state.developer.busy &&
+                    state.developer.usbDebugging != null,
+                onToggle = { viewModel.setUsbDebugging(it) },
+            )
+        }
+    }
+}
+
+/** One switch row inside the developer tile. */
+@Composable
+private fun HomeDeveloperRow(
+    icon: String,
+    title: String,
+    status: String,
+    checked: Boolean,
+    enabled: Boolean,
+    onToggle: (Boolean) -> Unit,
+) {
+    val scheme = MochiTheme.colorScheme
+    val textStyles = MochiTheme.textStyles
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .size(36.dp)
+                .background(scheme.surfaceVariant.copy(alpha = 0.55f), MochiTheme.shapes.small),
+            contentAlignment = Alignment.Center,
+        ) {
+            MochiIonicon(icon, tint = scheme.onSurfaceVariant, modifier = Modifier.size(19.dp))
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = textStyles.bodyLarge)
+            Text(
+                status,
+                style = textStyles.footnote,
+                color = scheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 1.dp),
+            )
+        }
+        MochiSwitch(checked = checked, onCheckedChange = onToggle, enabled = enabled)
+    }
+}
+
+/** Main tool card, with an optional action inside the card's navigation target. */
 @Composable
 private fun HomeGridCard(
     modifier: Modifier,
@@ -380,27 +756,19 @@ private fun HomeGridCard(
     val textStyles = MochiTheme.textStyles
     val shape = MochiTheme.shapes.extraLarge
     val background = glassContainerColor()
-    val glow = rememberMochiGlowState()
-
     Column(
         modifier
             .mochiNavSource(sourceKey, 28.dp, background)
-            .mochiPressDeform()
-            .background(background, shape)
-            .liquidGlassSheen(shape)
-            .height(196.dp)
-            .mochiPressGlow(glow, shape)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onClick,
-            )
+            .homeTileSurface()
+            .heightIn(min = 164.dp)
+            .clip(shape)
+            .clickable(onClick = onClick)
             .padding(16.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier
-                    .size(44.dp)
+                    .size(38.dp)
                     .background(iconContainer, MochiTheme.shapes.medium),
                 contentAlignment = Alignment.Center,
             ) {
@@ -408,7 +776,7 @@ private fun HomeGridCard(
                     icon,
                     style = MochiIconStyle.Filled,
                     tint = iconContent,
-                    modifier = Modifier.size(24.dp),
+                    modifier = Modifier.size(22.dp),
                 )
             }
             Spacer(Modifier.weight(1f))
@@ -420,7 +788,7 @@ private fun HomeGridCard(
                 )
             }
         }
-        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.height(12.dp))
         Text(title, style = textStyles.titleMedium)
         Text(
             summary,
@@ -429,6 +797,7 @@ private fun HomeGridCard(
             maxLines = if (action == null) 2 else 1,
             modifier = Modifier.padding(top = 4.dp),
         )
+        Spacer(Modifier.weight(1f))
         if (action != null) {
             Spacer(Modifier.height(8.dp))
             action()

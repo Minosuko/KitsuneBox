@@ -50,6 +50,7 @@ object Http {
         url: String,
         /** Accept header; set BEFORE the request is sent — headers cannot be changed afterwards. */
         accept: String = "application/json, application/xml, text/plain, */*",
+        etag: String? = null,
     ): HttpURLConnection {
         var current = checkedUrl(url)
         var redirects = 0
@@ -61,6 +62,7 @@ object Http {
                 instanceFollowRedirects = false
                 setRequestProperty("User-Agent", USER_AGENT)
                 setRequestProperty("Accept", accept)
+                if (etag != null && current == url) setRequestProperty("If-None-Match", etag)
             }
             val code = connection.responseCode
             if (code in 300..399 && code != HttpURLConnection.HTTP_NOT_MODIFIED) {
@@ -261,6 +263,39 @@ object Http {
         maxBytes: Long = DEFAULT_MAX_BYTES,
         /** Kept last so the trailing-lambda form `getBytes(url) { read, total -> ... }` still works. */
         onProgress: ((read: Long, total: Long) -> Unit)? = null,
+    ): ByteArray = readResponse(url, maxBytes, onProgress = onProgress)
+
+    internal data class ReleaseResponse(
+        val status: Int,
+        val etag: String?,
+        val remaining: Int?,
+        val resetAtSeconds: Long?,
+        val retryAfterSeconds: Long?,
+        val body: String,
+    )
+
+    internal suspend fun getReleaseResponse(url: String, etag: String?): ReleaseResponse {
+        lateinit var response: ReleaseResponse
+        val body = readResponse(url, DEFAULT_MAX_BYTES, etag = etag) { connection ->
+            response = ReleaseResponse(
+                status = connection.responseCode,
+                etag = connection.getHeaderField("ETag"),
+                remaining = connection.getHeaderField("X-RateLimit-Remaining")?.toIntOrNull(),
+                resetAtSeconds = connection.getHeaderField("X-RateLimit-Reset")?.toLongOrNull(),
+                retryAfterSeconds = connection.getHeaderField("Retry-After")?.toLongOrNull(),
+                body = "",
+            )
+            response.status in 200..299
+        }
+        return response.copy(body = body.toString(Charsets.UTF_8))
+    }
+
+    private suspend fun readResponse(
+        url: String,
+        maxBytes: Long,
+        onProgress: ((read: Long, total: Long) -> Unit)? = null,
+        etag: String? = null,
+        readBody: ((HttpURLConnection) -> Boolean)? = null,
     ): ByteArray = withContext(Dispatchers.IO) {
         var connection: HttpURLConnection? = null
         var completionHandle: kotlinx.coroutines.DisposableHandle? = null
@@ -271,12 +306,17 @@ object Http {
             // Neutral Accept: asking for text formats first can make some servers reply with an
             // HTML page instead of the binary ZIP we are downloading. `*/*` keeps JSON APIs
             // working (getText uses this too) while letting file hosts serve the real bytes.
-            connection = openChecked(url, accept = "*/*")
+            connection = openChecked(
+                url,
+                accept = if (readBody == null) "*/*" else "application/vnd.github+json",
+                etag = etag,
+            )
             // On cancel, disconnect so the blocking read returns immediately instead of waiting for the timeout.
             completionHandle = currentCoroutineContext().job.invokeOnCompletion { cause ->
                 if (cause != null) runCatching { connection?.disconnect() }
             }
             val code = connection.responseCode
+            if (readBody?.invoke(connection) == false) return@withContext ByteArray(0)
             if (code !in 200..299) {
                 val errorBody = connection.errorStream?.readBytes()?.toString(Charsets.UTF_8)?.take(180).orEmpty()
                 throw HttpException("HTTP $code ${connection.responseMessage.orEmpty()}".trim() + if (errorBody.isNotBlank()) " | $errorBody" else "")

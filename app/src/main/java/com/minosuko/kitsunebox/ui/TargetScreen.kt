@@ -39,19 +39,16 @@ fun TargetScreen(
     val glassColors = glassListColors()
 MochiLazyCompactTitleScaffold(
         title = tr("Target"),
-        subtitle = tr("Determines where keybox.xml is written (target)"),
         navigationIcon = navigationIcon,
     ) {
-        mochiListSection(colors = glassColors, 
+        mochiListSection(colors = glassColors,
             key = "candidates",
             header = tr("Discovered keybox.xml files"),
-            footer = tr("Once selected, all downloads are written to this path. The original file is backed up before replacement, and validation failures roll back automatically."),
         ) {
             if (candidates.isEmpty()) {
                 row(key = "none") {
                     MochiListRow(
                         title = tr("No keybox.xml found"),
-                        subtitle = tr("Confirm Tricky Store is installed and the device has rebooted, or specify a path manually below"),
                     )
                 }
             } else {
@@ -88,7 +85,6 @@ MochiLazyCompactTitleScaffold(
         mochiListSection(colors = glassColors, 
             key = "manual",
             header = tr("Specify manually"),
-            footer = tr("Only used when automatic scanning finds nothing. The path must end with keybox.xml."),
         ) {
             row(key = "input") {
                 Column(

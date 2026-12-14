@@ -24,6 +24,7 @@ import com.minosuko.kitsunebox.core.DexoptThreads
 import com.minosuko.kitsunebox.core.DiagLog
 import com.minosuko.kitsunebox.core.listDexoptApps
 import com.minosuko.kitsunebox.core.InstallResult
+import com.minosuko.kitsunebox.core.KeyboxAutoUpdater
 import com.minosuko.kitsunebox.core.KeyboxInstaller
 import com.minosuko.kitsunebox.core.KeyboxMeta
 import com.minosuko.kitsunebox.core.KeyboxParser
@@ -183,6 +184,20 @@ data class AppUpdateUi(
     val progress: Float = 0f,
 )
 
+/** Developer-options state read through root; null means "not read yet" or "not available". */
+data class DeveloperSettings(
+    val enabled: Boolean? = null,
+    val usbDebugging: Boolean? = null,
+    val busy: Boolean = false,
+)
+
+/** State of the keybox auto-update runner (Settings → Keybox update). */
+data class KeyboxUpdateUi(
+    val running: Boolean = false,
+    val lastOk: Boolean? = null,
+    val lastResult: String? = null,
+)
+
 data class AppState(
     val rootChecking: Boolean = true,
     val root: RootInfo? = null,
@@ -227,6 +242,8 @@ data class AppState(
     val dexopt: DexoptUi = DexoptUi(),
     /** In-app self-update (checked against this project's GitHub releases). */
     val appUpdate: AppUpdateUi = AppUpdateUi(),
+    val developer: DeveloperSettings = DeveloperSettings(),
+    val keyboxUpdate: KeyboxUpdateUi = KeyboxUpdateUi(),
     /** Live install log (Magisk / KernelSU / APatch style), appended by the module installer. */
     val installLog: List<com.minosuko.kitsunebox.core.ModuleInstaller.LogLine> = emptyList(),
     /** Whether a module install is running (drives the install-log screen's busy state). */
@@ -240,6 +257,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     // Cap for module downloads: large enough for any real module, small enough that a
     // compromised host cannot balloon the heap.
     private val MODULE_DOWNLOAD_MAX_BYTES = 256L * 1024 * 1024
+
+    /** A keybox inside its final day counts as expired: refresh it right away. */
+    private val EXPIRY_REFRESH_MARGIN_MS = 24L * 60 * 60 * 1000
 
     /** Minimum attestation spinner duration; an instant verdict otherwise reads as a glitch. */
     private val MIN_ATTEST_SPIN_MS = 800L
@@ -338,16 +358,110 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val info = RootChecker.detect()
         _state.update { it.copy(rootChecking = false, root = info) }
         scanModule(info.granted)
+        // Developer options / USB debugging live behind root; read their live values when possible.
+        if (info.granted) loadDeveloperSettings() else _state.update { it.copy(developer = DeveloperSettings()) }
         // Populate the installed-module list on cold start as well. The WebUI route resolves its target
         // from this list, so without it "Open Web" from the catalog rendered a blank page until the user
         // had visited the Manage Module tab at least once.
         refreshInstalledModules()
         // Pull-to-refresh also re-runs the module update check so the home pill stays fresh.
         loadModuleUpdates()
+        // Keybox auto-update: once per TTL while enabled, after Root is confirmed.
+        maybeAutoUpdateKeybox()
     }
 
     fun rescan() {
         viewModelScope.launch { scanModule(_state.value.root?.granted == true) }
+    }
+
+    /** Reads the system Developer options / USB debugging flags through root. */
+    private suspend fun loadDeveloperSettings() {
+        if (_state.value.root?.granted != true) {
+            _state.update { it.copy(developer = DeveloperSettings()) }
+            return
+        }
+        val result = Shell.su(
+            "settings get global development_settings_enabled; settings get global adb_enabled",
+            timeoutMs = 8_000,
+        )
+        if (!result.ok) {
+            _state.update { it.copy(developer = it.developer.copy(enabled = null, usbDebugging = null)) }
+            return
+        }
+        // `settings get` prints one value per line, or the literal "null" when unset.
+        val values = result.out.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        fun flag(value: String?): Boolean? = when (value) {
+            "1" -> true
+            "0" -> false
+            else -> null
+        }
+        _state.update {
+            it.copy(
+                developer = it.developer.copy(
+                    enabled = flag(values.getOrNull(0)),
+                    usbDebugging = flag(values.getOrNull(1)),
+                ),
+            )
+        }
+    }
+
+    /** Switches Developer options on/off; turning it off also disables USB debugging. */
+    fun setDeveloperOptions(enabled: Boolean) {
+        updateDeveloperSettings(
+            script = buildString {
+                append("settings put global development_settings_enabled ")
+                append(if (enabled) "1" else "0")
+                if (!enabled) append("; settings put global adb_enabled 0")
+            },
+        ) { developer ->
+            developer.copy(
+                enabled = enabled,
+                usbDebugging = if (enabled) developer.usbDebugging else false,
+            )
+        }
+    }
+
+    /** Switches USB debugging on/off; enabling it also turns Developer options on. */
+    fun setUsbDebugging(enabled: Boolean) {
+        updateDeveloperSettings(
+            script = if (enabled) {
+                "settings put global development_settings_enabled 1; settings put global adb_enabled 1"
+            } else {
+                "settings put global adb_enabled 0"
+            },
+        ) { developer ->
+            developer.copy(
+                usbDebugging = enabled,
+                enabled = if (enabled) true else developer.enabled,
+            )
+        }
+    }
+
+    private fun updateDeveloperSettings(
+        script: String,
+        apply: (DeveloperSettings) -> DeveloperSettings,
+    ) {
+        if (_state.value.root?.granted != true) {
+            _state.update { it.copy(message = tr("Root permission is required to change developer settings")) }
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(developer = it.developer.copy(busy = true)) }
+            val result = Shell.su(script, timeoutMs = 8_000)
+            _state.update {
+                if (result.ok) {
+                    it.copy(developer = apply(it.developer).copy(busy = false))
+                } else {
+                    it.copy(
+                        developer = it.developer.copy(busy = false),
+                        message = tr(
+                            "Failed to update developer settings: {0}",
+                            result.err.trim().ifBlank { "su ${result.code}" },
+                        ),
+                    )
+                }
+            }
+        }
     }
 
     private suspend fun scanModule(granted: Boolean) {
@@ -432,6 +546,139 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(refreshDone = done, refreshTotal = total) }
         }
         _state.update { it.copy(sources = sources, keysLoading = false, keysLoadedOnce = true) }
+    }
+
+    // ---------------------------------------------------------------- keybox auto-update
+
+    /** Refreshes the keybox module's keybox.xml: primary source first, fallback second, RKP first inside the pool. */
+    fun runKeyboxAutoUpdate(manual: Boolean = false) {
+        if (_state.value.keyboxUpdate.running) return
+        val target = _state.value.targetPath
+        if (target.isNullOrBlank()) {
+            if (manual) {
+                _state.update {
+                    it.copy(
+                        keyboxUpdate = it.keyboxUpdate.copy(lastOk = false, lastResult = tr("No target selected; choose a keybox target first")),
+                        message = tr("No target selected; choose a keybox target first"),
+                    )
+                }
+            }
+            return
+        }
+        if (_state.value.root?.granted != true) {
+            if (manual) {
+                _state.update {
+                    it.copy(
+                        keyboxUpdate = it.keyboxUpdate.copy(lastOk = false, lastResult = tr("Root permission is required to update the keybox")),
+                        message = tr("Root permission is required to update the keybox"),
+                    )
+                }
+            }
+            return
+        }
+        val settings = _settings.value
+        val primary = settings.keyboxPrimarySource
+        val fallback = settings.keyboxFallbackSource
+        viewModelScope.launch {
+            _state.update { it.copy(keyboxUpdate = it.keyboxUpdate.copy(running = true)) }
+            val outcome = try {
+                KeyboxAutoUpdater.run(target, primary, fallback)
+            } catch (t: Throwable) {
+                KeyboxAutoUpdater.Outcome(false, tr("Keybox update failed: {0}", t.message ?: t.javaClass.simpleName))
+            }
+            updateSettings { it.copy(keyboxAutoUpdatedAt = System.currentTimeMillis()) }
+            DiagLog.info("keybox-update", outcome.message)
+            _state.update {
+                it.copy(
+                    keyboxUpdate = it.keyboxUpdate.copy(
+                        running = false,
+                        lastOk = outcome.ok,
+                        lastResult = outcome.message,
+                    ),
+                    message = outcome.message,
+                )
+            }
+            if (outcome.ok) loadCurrentKeybox(target)
+        }
+    }
+
+    /**
+     * Runs the automatic keybox refresh when enabled and Root is available. Two triggers:
+     * - the current keybox is expired (or inside its last 24h) — refresh immediately, the TTL
+     *   does not hold this back because a dead keybox fails attestation right now;
+     * - otherwise the regular 24h TTL since the last attempt.
+     */
+    private fun maybeAutoUpdateKeybox() {
+        val settings = _settings.value
+        if (!settings.keyboxAutoUpdate) return
+        if (_state.value.root?.granted != true) return
+        val now = System.currentTimeMillis()
+        val expiry = _state.value.currentMeta?.earliestExpiry
+        val expired = expiry != null && expiry <= now + EXPIRY_REFRESH_MARGIN_MS
+        val age = now - settings.keyboxAutoUpdatedAt
+        if (!expired && age < KeyboxAutoUpdater.TTL_MS) return
+        runKeyboxAutoUpdate(manual = false)
+    }
+
+    /** Imports a signing keybox for the RKP flow: copied into app storage and validated. */
+    fun importRkpSigningKeybox(uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    getApplication<Application>().contentResolver.openInputStream(uri)?.use { stream ->
+                        val buffer = java.io.ByteArrayOutputStream()
+                        val chunk = ByteArray(16 * 1024)
+                        while (true) {
+                            val read = stream.read(chunk)
+                            if (read < 0) break
+                            buffer.write(chunk, 0, read)
+                        }
+                        buffer.toByteArray()
+                    } ?: error(tr("Cannot read the selected file"))
+                }
+                val meta = withContext(Dispatchers.IO) { KeyboxParser.parse(bytes) }
+                if (!meta.valid) {
+                    _state.update { it.copy(message = tr("Invalid keybox file: {0}", meta.error ?: "")) }
+                    return@launch
+                }
+                val dir = java.io.File(getApplication<Application>().filesDir, "rkp")
+                val file = withContext(Dispatchers.IO) {
+                    dir.mkdirs()
+                    java.io.File(dir, "signing_keybox.xml").apply { writeBytes(bytes) }
+                }
+                updateSettings { it.copy(rkpSigningKeyboxPath = file.absolutePath) }
+                _state.update {
+                    it.copy(message = tr("Signing keybox imported: {0}", meta.expiryText()))
+                }
+            } catch (t: Throwable) {
+                _state.update { it.copy(message = tr("Import failed: {0}: {1}", t.javaClass.simpleName, t.message)) }
+            }
+        }
+    }
+
+    /** Installs the imported signing keybox to the module target (backup-first, like a normal write). */
+    fun writeSigningKeyboxToTarget() {
+        val path = _settings.value.rkpSigningKeyboxPath
+            ?: run { _state.update { it.copy(message = tr("Import a signing keybox first")) } ; return }
+        val target = _state.value.targetPath
+        if (target.isNullOrBlank()) {
+            _state.update { it.copy(message = tr("No target selected; choose a keybox target first")) }
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val bytes = withContext(Dispatchers.IO) { java.io.File(path).readBytes() }
+                val result = KeyboxInstaller.install(target, bytes) { }
+                _state.update {
+                    it.copy(
+                        message = if (result.success) tr("Keybox written to {0}", target) else result.title,
+                    )
+                }
+                if (result.success) loadCurrentKeybox(target)
+            } catch (t: Throwable) {
+                _state.update { it.copy(message = tr("Keybox update failed: {0}", t.message ?: t.javaClass.simpleName)) }
+            }
+        }
     }
 
     // ---------------------------------------------------------------- Install preview (stage A)
@@ -859,40 +1106,61 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val started = System.currentTimeMillis()
             _state.update { it.copy(attestationRunning = true) }
 
-            // Gate on revocation-list freshness: with a stale or missing list the verdict could
-            // silently pass a revoked keybox, so refuse to conclude and ask for a fetch instead.
-            val snapshot = withContext(Dispatchers.IO) { RevocationStore.load(getApplication()) }
+            // Auto-refresh a missing or stale revocation list right before the check instead of
+            // refusing outright. If the network fetch fails, keep the previous behaviour: a stale
+            // list could silently pass a revoked keybox, so no verdict is shown.
+            var snapshot = withContext(Dispatchers.IO) { RevocationStore.load(getApplication()) }
             if (snapshot == null || snapshot.isStale()) {
-                awaitMinSpin(started)
-                _state.update {
-                    it.copy(
-                        attestationRunning = false,
-                        attestation = null,
-                        revocationAt = snapshot?.fetchedAt ?: 0L,
-                        revocationCount = snapshot?.count ?: 0,
-                        revocationBlocked = true,
-                        message = if (snapshot == null) {
-                            tr("No revocation list yet; fetch the latest list before checking")
-                        } else {
-                            tr("Revocation list is older than 24 hours; fetch the latest list before checking")
-                        },
+                val refreshed = try {
+                    withContext(Dispatchers.IO) { RevocationStore.fetch(getApplication()) }
+                } catch (cancel: kotlinx.coroutines.CancellationException) {
+                    throw cancel
+                } catch (failure: Throwable) {
+                    DiagLog.warn(
+                        "attest",
+                        tr("Automatic revocation-list update failed: {0}", failure.message ?: failure.javaClass.simpleName),
                     )
+                    null
                 }
-                DiagLog.warn("attest", tr("Revocation list missing or stale; check refused"))
-                return@launch
+                if (refreshed != null) {
+                    snapshot = refreshed
+                    _state.update {
+                        it.copy(revocationAt = refreshed.fetchedAt, revocationCount = refreshed.count)
+                    }
+                } else {
+                    awaitMinSpin(started)
+                    val stale = snapshot
+                    _state.update {
+                        it.copy(
+                            attestationRunning = false,
+                            attestation = null,
+                            revocationAt = stale?.fetchedAt ?: 0L,
+                            revocationCount = stale?.count ?: 0,
+                            revocationBlocked = true,
+                            message = if (stale == null) {
+                                tr("No revocation list yet; fetch the latest list before checking")
+                            } else {
+                                tr("Revocation list is older than 24 hours; fetch the latest list before checking")
+                            },
+                        )
+                    }
+                    DiagLog.warn("attest", tr("Revocation list missing or stale; check refused"))
+                    return@launch
+                }
             }
 
             val timeoutMs = _settings.value.attestationTimeoutSec * 1000L
             val result = AttestationChecker.check(getApplication(), timeoutMs)
             // Keep the spinner visible for at least MIN_ATTEST_SPIN_MS so the state change reads as a real check.
             awaitMinSpin(started)
+            val activeSnapshot = snapshot
             _state.update {
                 it.copy(
                     attestation = result,
                     attestationRunning = false,
                     revocationBlocked = false,
-                    revocationAt = snapshot.fetchedAt,
-                    revocationCount = snapshot.count,
+                    revocationAt = activeSnapshot.fetchedAt,
+                    revocationCount = activeSnapshot.count,
                 )
             }
         }
@@ -1178,6 +1446,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     ),
                 )
             }
+            refreshBuiltInReleases(manual = true)
         }
     }
 
@@ -1188,7 +1457,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * the built-in repo's own state and merged with any previously known releases (never clobbering the
      * main catalog's data).
      */
-    fun refreshBuiltInReleases() {
+    fun refreshBuiltInReleases(manual: Boolean = false) {
         val repos = _state.value.builtIn.index.modules
             .filter { it.zipUrl == null && it.repo.isNotBlank() }
             .map { it.repo }
@@ -1197,7 +1466,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val merged = withContext(Dispatchers.IO) {
                 runCatching {
-                    ModuleCatalogStore.refreshReleases(getApplication(), repos, force = false)
+                    ModuleCatalogStore.refreshReleases(getApplication(), repos, force = manual)
                 }
             }.getOrNull().orEmpty()
             _state.update { state ->
@@ -1718,12 +1987,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun loadModuleUpdates() {
+    fun loadModuleUpdates(manual: Boolean = false) {
         if (_state.value.moduleUpdates.loading) return
-        viewModelScope.launch { checkModuleUpdates() }
+        viewModelScope.launch { checkModuleUpdates(manual) }
     }
 
-    private suspend fun checkModuleUpdates() {
+    private suspend fun checkModuleUpdates(manual: Boolean) {
         _state.update {
             it.copy(moduleUpdates = it.moduleUpdates.copy(loading = true, error = null, checked = 0, total = 0))
         }
@@ -1756,7 +2025,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 ),
             )
         }
-        val items = ModuleUpdateChecker.check(modules) { done, total ->
+        val items = ModuleUpdateChecker.check(getApplication(), modules, manual) { done, total ->
             _state.update { state ->
                 state.copy(
                     moduleUpdates = state.moduleUpdates.copy(checked = done, total = total),
@@ -1919,9 +2188,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }.getOrElse { t ->
                 ModuleInstaller.Result(false, null, null, false, tr("Install failed: {0}", t.message))
             }
-            // A freshly flashed module only becomes active after a reboot. Remember its id so the
-            // Manage Module card can show an "Awaiting reboot" status until that reboot happens.
-            if (result.ok) result.moduleId?.let { markAwaitingReboot(it) }
+            // Only modules staged under modules_update actually need a reboot; a first-time flash
+            // lands directly in /data/adb/modules and is live immediately (hotload), so no
+            // "Awaiting reboot" badge for those.
+            if (result.ok && result.rebootRequired) result.moduleId?.let { markAwaitingReboot(it) }
+            // Refresh the module scan and the installed-module list right away so the new module
+            // shows up on Home / Manage Module without waiting for the next manual refresh.
+            if (result.ok) {
+                scanModule(_state.value.root?.granted == true)
+                refreshInstalledModules()
+            }
             _state.update {
                 it.copy(installingModule = false, installLogActive = false, message = result.message)
             }
@@ -1985,10 +2261,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---------------------------------------------------------------- in-app self-update
 
-    /** This project's releases feed; the app update check reads `releases/latest`. */
-    private val APP_UPDATE_RELEASES_URL =
-        "https://api.github.com/repos/Minosuko/KitsuneBox/releases/latest"
-
     /**
      * Checks this project's latest GitHub release and compares it with the running build.
      * [manual] checks surface failures as a message; automatic checks stay silent (DiagLog only).
@@ -1998,9 +2270,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _state.update { it.copy(appUpdate = it.appUpdate.copy(checking = true, checkingError = null)) }
             try {
-                val json = withContext(Dispatchers.IO) {
-                    JSONObject(Http.getText(APP_UPDATE_RELEASES_URL))
-                }
+                val json = JSONObject(
+                    com.minosuko.kitsunebox.data.GitHubReleases.get(getApplication(), "Minosuko/KitsuneBox", manual),
+                )
                 val tag = json.optString("tag_name").trim().removePrefix("v")
                 val assets = json.optJSONArray("assets")
                 var apkUrl: String? = null
@@ -2123,9 +2395,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }.getOrElse { t ->
                 ModuleInstaller.Result(false, null, null, false, tr("Install failed: {0}", t.message))
             }
-            // A freshly flashed module only becomes active after a reboot. Remember its id so the
-            // Manage Module card can show an "Awaiting reboot" status until that reboot happens.
-            if (result.ok) result.moduleId?.let { markAwaitingReboot(it) }
+            // Hotload-aware: only flag the reboot badge when the module was staged under
+            // modules_update (an in-place update of an active module). First-time flashes are
+            // live immediately and never get the badge.
+            if (result.ok && result.rebootRequired) result.moduleId?.let { markAwaitingReboot(it) }
             // Cleanup: the update was flashed, the temporary zip is no longer needed. Kept on
             // failure so the user can retry from the Downloads screen.
             if (result.ok) {
@@ -2137,6 +2410,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         ),
                     )
                 }
+                // Refresh the module scan and the installed-module list right away so the updated
+                // module's status is current without waiting for the next manual refresh.
+                scanModule(_state.value.root?.granted == true)
+                refreshInstalledModules()
+                // Re-run the update check so the freshly flashed version leaves the update list.
+                loadModuleUpdates()
             }
             _state.update { state ->
                 state.copy(
@@ -2205,6 +2484,31 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setDarkMode(mode: DarkMode) = updateSettings { it.copy(darkMode = mode) }
     fun setAmoledDark(enabled: Boolean) = updateSettings { it.copy(amoledDark = enabled) }
 
+    fun setKeyboxAutoUpdate(enabled: Boolean) = updateSettings { it.copy(keyboxAutoUpdate = enabled) }
+
+    /** Selects the primary keybox source; if it equals the fallback the two swap automatically. */
+    fun setKeyboxPrimarySource(id: String) = updateSettings {
+        if (id == it.keyboxFallbackSource) {
+            it.copy(keyboxPrimarySource = id, keyboxFallbackSource = it.keyboxPrimarySource)
+        } else {
+            it.copy(keyboxPrimarySource = id)
+        }
+    }
+
+    /** Selects the fallback keybox source; if it equals the primary the two swap automatically. */
+    fun setKeyboxFallbackSource(id: String) = updateSettings {
+        if (id == it.keyboxPrimarySource) {
+            it.copy(keyboxFallbackSource = id, keyboxPrimarySource = it.keyboxFallbackSource)
+        } else {
+            it.copy(keyboxFallbackSource = id)
+        }
+    }
+
+    /** Saves the RKP CDI_Leaf seed (base64 or hex) and provisioning token, both device-local. */
+    fun setRkpConfig(seed: String, token: String) = updateSettings {
+        it.copy(rkpSeed = seed.trim(), rkpToken = token.trim())
+    }
+
     /**
      * Switches the in-app language. Stored labels that were generated with [tr] (root info,
      * module status, backup scan, attestation result) are refreshed so the whole UI follows.
@@ -2227,6 +2531,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setTextScale(scale: Float) = updateSettings { it.copy(textScale = scale.coerceIn(0.7f, 1.5f)) }
 
     fun setLiquidGlass(enabled: Boolean) = updateSettings { it.copy(liquidGlass = enabled) }
+
+    fun setFloatingBottomBar(enabled: Boolean) = updateSettings { it.copy(floatingBottomBar = enabled) }
 
     fun setGlassBlurOnly(enabled: Boolean) = updateSettings { it.copy(glassBlurOnly = enabled) }
 
@@ -2265,6 +2571,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setPredictiveBack(enabled: Boolean) = updateSettings { it.copy(predictiveBack = enabled) }
+
+    fun setSwipeTabs(enabled: Boolean) = updateSettings { it.copy(swipeTabs = enabled) }
 
     fun setAutoCheckRoot(enabled: Boolean) = updateSettings { it.copy(autoCheckRoot = enabled) }
 
