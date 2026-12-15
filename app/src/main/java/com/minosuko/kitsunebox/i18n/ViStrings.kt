@@ -22,6 +22,8 @@ internal object ViStrings {
         "Preview ready. Can confirm={0}, issues={1}" to "Đã tạo bản xem trước. Có thể xác nhận={0}, vấn đề={1}",
         "Download failed" to "Tải xuống thất bại",
         "Download failed: {0}: {1}" to "Tải xuống thất bại: {0}: {1}",
+        "Download failed: {0}" to "Tải xuống thất bại: {0}",
+        "Saved to Downloads: {0}" to "Đã lưu vào thư mục Tải xuống: {0}",
         "Download link is not ready yet. Pull to refresh, then try again." to "Liên kết tải xuống chưa sẵn sàng. Hãy kéo để làm mới rồi thử lại.",
         "File exceeds {0}MB" to "Tệp vượt quá {0}MB",
         "Cannot read the selected file" to "Không thể đọc tệp đã chọn",

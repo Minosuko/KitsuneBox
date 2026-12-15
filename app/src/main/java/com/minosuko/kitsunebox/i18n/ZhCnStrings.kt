@@ -259,6 +259,8 @@ internal object ZhCnStrings {
         "Download current version" to "下载当前版本",
         "Download failed" to "下载失败",
         "Download failed: {0}: {1}" to "下载失败：{0}: {1}",
+        "Download failed: {0}" to "下载失败：{0}",
+        "Saved to Downloads: {0}" to "已保存到下载目录：{0}",
         "Download link is not ready yet. Pull to refresh, then try again." to "下载链接尚未就绪，请下拉刷新后重试。",
         "Download new version" to "下载新版本",
         "Update" to "更新",

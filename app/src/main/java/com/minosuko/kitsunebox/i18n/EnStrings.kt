@@ -24,6 +24,8 @@ internal object EnStrings {
         "Preview ready. Can confirm={0}, issues={1}" to "Preview ready. Can confirm={0}, issues={1}",
         "Download failed" to "Download failed",
         "Download failed: {0}: {1}" to "Download failed: {0}: {1}",
+        "Download failed: {0}" to "Download failed: {0}",
+        "Saved to Downloads: {0}" to "Saved to Downloads: {0}",
         "Download link is not ready yet. Pull to refresh, then try again." to "Download link is not ready yet. Pull to refresh, then try again.",
         "File exceeds {0}MB" to "File exceeds {0}MB",
         "Cannot read the selected file" to "Cannot read the selected file",

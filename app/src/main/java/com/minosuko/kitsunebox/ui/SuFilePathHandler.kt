@@ -258,11 +258,14 @@ class SuFilePathHandler(
     ).withHeaders()
 
     private fun WebResourceResponse.withHeaders(): WebResourceResponse = apply {
-        responseHeaders = mapOf(
-            "Access-Control-Allow-Origin" to "*",
+        responseHeaders = buildMap {
+            put("Access-Control-Allow-Origin", "*")
             // A module update must never be masked by a stale WebView cache entry.
-            "Cache-Control" to "no-store",
-        )
+            put("Cache-Control", "no-store")
+            // The native JavaScript bridge is visible to every frame. Only local documents
+            // may be embedded in pages that receive it.
+            put("Content-Security-Policy", "frame-src 'self'; object-src 'none'")
+        }
     }
 
     private fun notFound(): WebResourceResponse = WebResourceResponse(

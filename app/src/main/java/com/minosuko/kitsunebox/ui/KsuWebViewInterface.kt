@@ -2,16 +2,18 @@ package com.minosuko.kitsunebox.ui
 
 import android.app.Activity
 import android.content.Context
-import android.content.pm.ApplicationInfo
-import android.os.Build
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.widget.Toast
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.minosuko.kitsunebox.core.DiagLog
-import com.minosuko.kitsunebox.core.Shell
 import com.minosuko.kitsunebox.core.shQuote
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -26,9 +28,6 @@ import java.io.File
  * Every method runs on the WebView's JavaBridge thread, so blocking root calls are acceptable here
  * (the same way the upstream managers implement it).
  */
-/** Module WebUI batch scripts (DB copies + sqlite3 sweeps) need far more than the 20s default. */
-private const val WEBUI_EXEC_TIMEOUT_MS = 90_000L
-
 class KsuWebViewInterface(
     private val context: Context,
     private val webView: WebView,
@@ -39,29 +38,26 @@ class KsuWebViewInterface(
     /** Called when the page asks to handle the window insets itself (`enableEdgeToEdge`/`enableInsets`). */
     private val onInsetsChanged: (Boolean) -> Unit = {},
 ) {
+    private val shell = WebUiShell()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile private var disposed = false
+    @Volatile private var document = 0L
 
     /** Nested `ksu.io()` API (`KernelSU >= 3.3.1`), used by modern module WebUIs to read/write files. */
     private val ioApi = KsuIoInterface()
 
     /** Nested `ksu.pm()` API, the multi-user-aware replacement for `listPackages`/`getPackagesInfo`. */
-    private val pmApi = KsuPmInterface(context)
+    private val pmApi = KsuPmInterface(context, shell)
 
-    // KernelSU runs WebUI commands in the global mount namespace. A root shell in
-    // the app's namespace can still miss files hidden by Android's app-data isolation.
-    private val shellCommand by lazy {
-        val globalShell = arrayOf("su", "-mm", "-c")
-        val probe = runBlocking {
-            Shell.exec(globalShell + "id -u")
-        }
-        if (probe.ok && probe.out.trim() == "0") globalShell else arrayOf("su", "-c")
+    fun onDocumentStarted() {
+        document++
     }
-
-    private suspend fun runWebUiCommand(script: String) =
-        Shell.exec(shellCommand + script, timeoutMs = WEBUI_EXEC_TIMEOUT_MS)
 
     /** Closes any file streams the page left open; call when the WebUI goes away. */
     fun dispose() {
-        runCatching { ioApi.dispose() }
+        disposed = true
+        scope.cancel()
+        Dispatchers.IO.dispatch(kotlin.coroutines.EmptyCoroutineContext) { ioApi.dispose() }
     }
 
     /**
@@ -84,22 +80,16 @@ class KsuWebViewInterface(
         val secondIsOptions = options != null && options.trimStart().startsWith("{")
         val callback = callbackFunc ?: options?.takeIf { !secondIsOptions }
         val cmdOptions = if (callbackFunc != null) options else options.takeIf { secondIsOptions }
-        // Module WebUIs (VD Google et al.) run long batch scripts - database copies plus dozens of
-        // sqlite3/grep queries - that comfortably exceed the app-wide 20s shell timeout; a timeout
-        // kills the process mid-script and surfaces as a bare "err 1" in the page. Give them 90s.
+        if (disposed) return ""
+        val sourceDocument = document
         val script = buildCommand(cmd.orEmpty(), cmdOptions)
-        val result = runBlocking { runWebUiCommand(script) }
-        if (result.code != 0 && !benignFailure(script, result)) {
-            // Log the command head too: "exit=1" alone (e.g. `cat` on a missing file) is common and
-            // benign; the stderr + command make the real failures identifiable in Diagnostics.
-            DiagLog.warn(
-                "webui",
-                "exec exit=${result.code} cmd=${cmd.orEmpty().take(300)} err=${result.err.trim().take(300)}",
-            )
+        val result = runBlocking { shell.exec(script) }
+        if (!result.ok && (result.code != 1 || result.err.isNotBlank())) {
+            DiagLog.warn("webui", "exec exit=${result.code} timeout=${result.timedOut}")
         }
         if (!callback.isNullOrBlank()) {
             postJs(
-                "(function(){try{$callback(${result.code},${
+                sourceDocument, "(function(){try{$callback(${result.code},${
                     JSONObject.quote(result.out.trimEnd())
                 },${JSONObject.quote(result.err.trimEnd())});return 'ok';}" +
                     "catch(e){console.error('exec callback',e);return 'error: '+e}})();",
@@ -109,12 +99,12 @@ class KsuWebViewInterface(
     }
 
     /**
-     * Streaming exec. Mirrors APatch/KernelSU: the callback object the module passes has `stdout`
-     * and `stderr` emitters (each emits `data`) plus an `exit` event, and an `error` event on a
-     * non-zero exit code. We run the command to completion and emit the captured streams.
+     * Both managers emit one `data` event per line, with `exit` after both streams drain.
      */
     @JavascriptInterface
     fun spawn(command: String?, args: String?, options: String?, callbackFunc: String?) {
+        if (disposed) return
+        val sourceDocument = document
         val built = buildString {
             append(command.orEmpty())
             runCatching {
@@ -126,46 +116,27 @@ class KsuWebViewInterface(
                 }
             }
         }
-        if (callbackFunc.isNullOrBlank()) {
-            Thread { runCatching { runBlocking { runWebUiCommand(buildCommand(built, options)) } } }
-                .apply { isDaemon = true }
-                .start()
-            return
-        }
         val finalCommand = buildCommand(built, options)
-        Thread {
-            val result = runBlocking { runWebUiCommand(finalCommand) }
-            if (result.code != 0) {
-                DiagLog.warn(
-                    "webui",
-                    "spawn exit=${result.code} cmd=${finalCommand.take(300)} err=${result.err.trim().take(300)}",
-                )
+        scope.launch {
+            val result = shell.spawn(finalCommand) { stream, line ->
+                if (!callbackFunc.isNullOrBlank()) {
+                    postJs(
+                        sourceDocument,
+                        "$callbackFunc.$stream.emit('data',${JSONObject.quote(line)});",
+                    )
+                }
             }
-            if (result.out.isNotEmpty()) {
-                postJs(
-                    "(function(){try{$callbackFunc.stdout.emit('data',${JSONObject.quote(result.out)});return 'ok';" +
-                        "}catch(e){console.error('emitData',e);return 'error: '+e}})();",
-                )
-            }
-            if (result.err.isNotEmpty()) {
-                postJs(
-                    "(function(){try{$callbackFunc.stderr.emit('data',${JSONObject.quote(result.err)});return 'ok';" +
-                        "}catch(e){console.error('emitData',e);return 'error: '+e}})();",
-                )
-            }
-            postJs(
-                "(function(){try{$callbackFunc.emit('exit',${result.code});return 'ok';" +
-                    "}catch(e){console.error('emitExit',e);return 'error: '+e}})();",
-            )
+            if (!result.ok) DiagLog.warn("webui", "spawn exit=${result.code} timeout=${result.timedOut}")
+            if (callbackFunc.isNullOrBlank()) return@launch
+            postJs(sourceDocument, "$callbackFunc.emit('exit',${result.code});")
             if (result.code != 0) {
                 postJs(
-                    "(function(){try{var err=new Error();err.exitCode=${result.code};err.message=${
-                        JSONObject.quote(result.err)
-                    };$callbackFunc.emit('error',err);return 'ok';}catch(e){console.error('emitErr',e);" +
-                        "return 'error: '+e}})();",
+                    sourceDocument,
+                    "var err=new Error(${JSONObject.quote(result.err)});err.exitCode=${result.code};" +
+                        "$callbackFunc.emit('error',err);",
                 )
             }
-        }.apply { isDaemon = true }.start()
+        }
     }
 
     @JavascriptInterface
@@ -242,14 +213,32 @@ class KsuWebViewInterface(
         obj.put("id", id)
         if (moduleDir.isBlank()) return obj.toString()
 
-        val propText = runBlocking {
-            Shell.su("cat ${shQuote("$moduleDir/module.prop")} 2>/dev/null")
-        }.out
+        val root = shQuote(moduleDir)
+        val metadata = runBlocking {
+            shell.exec(
+                "cd $root || exit 1\n" +
+                    "for flag in disable update remove; do if [ -f \"\$flag\" ]; then printf '1'; else printf '0'; fi; done\n" +
+                    "if [ -f webroot/index.html ] || [ -f webui/index.html ]; then printf '1'; else printf '0'; fi\n" +
+                    "if [ -f action.sh ] || [ -f action.lua ]; then printf '1'; else printf '0'; fi\n" +
+                    "printf '\\n'; cat module.prop",
+            )
+        }
+        if (!metadata.ok) return obj.toString()
+        val flags = metadata.out.substringBefore('\n')
+        val propText = metadata.out.substringAfter('\n', "")
         parseModuleProp(propText).forEach { (key, value) ->
             when (key) {
                 "versionCode" -> value.toLongOrNull()?.let { obj.put(key, it) } ?: obj.put(key, value)
-                "id", "name", "version", "author", "description", "updateJson" -> obj.put(key, value)
+                "moduleDir" -> Unit
+                else -> obj.put(key, value)
             }
+        }
+        if (flags.length == 5) {
+            obj.put("enabled", flags[0] == '0')
+            obj.put("update", flags[1] == '1')
+            obj.put("remove", flags[2] == '1')
+            obj.put("web", flags[3] == '1')
+            obj.put("action", flags[4] == '1')
         }
         return obj.toString()
     }
@@ -270,54 +259,10 @@ class KsuWebViewInterface(
     }
 
     @JavascriptInterface
-    fun listPackages(type: String): String {
-        val pm = context.packageManager
-        val array = JSONArray()
-        runCatching {
-            pm.getInstalledApplications(0).forEach { app ->
-                val isSystem = (app.flags and ApplicationInfo.FLAG_SYSTEM) != 0
-                val include = when (type.lowercase()) {
-                    "system" -> isSystem
-                    "user" -> !isSystem
-                    else -> true
-                }
-                if (include) array.put(app.packageName)
-            }
-        }
-        return array.toString()
-    }
+    fun listPackages(type: String): String = pmApi.listPackages(type)
 
     @JavascriptInterface
-    fun getPackagesInfo(packageNamesJson: String): String {
-        val pm = context.packageManager
-        val array = JSONArray()
-        val names = runCatching { JSONArray(packageNamesJson) }.getOrNull() ?: return "[]"
-        for (i in 0 until names.length()) {
-            val pkgName = names.optString(i)
-            val obj = JSONObject()
-            val appInfo = runCatching { pm.getApplicationInfo(pkgName, 0) }.getOrNull()
-            if (appInfo != null) {
-                obj.put("packageName", pkgName)
-                obj.put("appLabel", runCatching { pm.getApplicationLabel(appInfo).toString() }.getOrDefault(pkgName))
-                val pkgInfo = runCatching { pm.getPackageInfo(pkgName, 0) }.getOrNull()
-                obj.put("versionName", pkgInfo?.versionName ?: "")
-                obj.put(
-                    "versionCode",
-                    pkgInfo?.let {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) it.longVersionCode
-                        else @Suppress("DEPRECATION") it.versionCode.toLong()
-                    } ?: 0L,
-                )
-                obj.put("isSystem", (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0)
-                obj.put("uid", appInfo.uid)
-            } else {
-                obj.put("packageName", pkgName)
-                obj.put("error", "Package not found or inaccessible")
-            }
-            array.put(obj)
-        }
-        return array.toString()
-    }
+    fun getPackagesInfo(packageNamesJson: String): String = pmApi.packagesInfo(packageNamesJson, allUsers = false)
 
     /**
      * Runs [js] in the page.
@@ -330,36 +275,13 @@ class KsuWebViewInterface(
      * `evaluateJavascript` executes the script verbatim instead, so the result always reaches the page.
      * The old `loadUrl` form is kept as a fallback for WebViews that refuse `evaluateJavascript`.
      */
-    private fun postJs(js: String) {
+    private fun postJs(sourceDocument: Long, js: String) {
+        if (disposed || sourceDocument != document) return
         webView.post {
-            val evaluated = runCatching {
-                webView.evaluateJavascript(js) { result ->
-                    // The wrappers return the string "ok" on success and "error: …" when the page's
-                    // own callback threw. `null` means the script never ran in the page at all, which
-                    // is the difference between "the module's JS is broken" and "our bridge is".
-                    val text = result?.removeSurrounding("\"")
-                    if (text == null || text == "null") {
-                        DiagLog.warn("webui", "callback script did not run in the page (no result)")
-                    } else if (text != "ok") {
-                        DiagLog.warn("webui", "callback script result: $text")
-                    }
-                }
-            }
-            if (evaluated.isFailure) {
-                DiagLog.warn("webui", "evaluateJavascript failed (${evaluated.exceptionOrNull()?.message}); using loadUrl")
-                runCatching { webView.loadUrl("javascript:$js") }
-            }
+            if (disposed || sourceDocument != document) return@post
+            webView.evaluateJavascript("(function(){try{$js}catch(e){console.error(e)}})();", null)
         }
     }
-
-    /**
-     * True for the routine "probe a file that may not exist yet" failures module WebUIs generate on
-     * purpose: the script silences its own stderr (`2>/dev/null`) and the module handles the
-     * non-zero exit (VDLiveUpdate's `cat journal.json` before the first update, and friends). They
-     * would otherwise spam Diagnostics with meaningless `exec exit=1` entries.
-     */
-    private fun benignFailure(script: String, result: com.minosuko.kitsunebox.core.ShellResult): Boolean =
-        result.err.isBlank() && script.contains("2>/dev/null")
 
     /** Builds `cd <cwd>; export k=v; <cmd>` from the KernelSU/APatch `options` JSON. */
     private fun buildCommand(cmd: String, options: String?): String {
@@ -369,7 +291,9 @@ class KsuWebViewInterface(
         opts.optString("cwd").takeIf { it.isNotBlank() }?.let { sb.append("cd ").append(shQuote(it)).append(";") }
         opts.optJSONObject("env")?.let { env ->
             env.keys().forEach { key ->
-                sb.append("export ").append(key).append('=').append(shQuote(env.getString(key))).append(';')
+                if (key.matches(Regex("[A-Za-z_][A-Za-z0-9_]*"))) {
+                    sb.append("export ").append(key).append('=').append(shQuote(env.optString(key))).append(';')
+                }
             }
         }
         sb.append(cmd)

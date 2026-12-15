@@ -24,6 +24,8 @@ internal object ZhTwStrings {
         "Preview ready. Can confirm={0}, issues={1}" to "預覽已生成 可確認={0} 問題={1}",
         "Download failed" to "下載失敗",
         "Download failed: {0}: {1}" to "下載失敗：{0}: {1}",
+        "Download failed: {0}" to "下載失敗：{0}",
+        "Saved to Downloads: {0}" to "已儲存至下載資料夾：{0}",
         "Download link is not ready yet. Pull to refresh, then try again." to "下載連結尚未準備好，請下拉更新後再試。",
         "File exceeds {0}MB" to "檔案超過 {0}MB",
         "Cannot read the selected file" to "無法讀取所選檔案",

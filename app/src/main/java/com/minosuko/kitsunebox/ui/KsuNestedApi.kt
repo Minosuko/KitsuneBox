@@ -25,10 +25,11 @@ import java.util.concurrent.ConcurrentHashMap
  * which the app itself cannot read.
  */
 class KsuIoInterface {
+    private val store = KsuIoStore()
 
-    private val fileInputStream = KsuFileInputStreamApi()
-    private val fileOutputStream = KsuFileOutputStreamApi()
-    private val randomAccessFile = KsuRandomAccessApi()
+    private val fileInputStream = KsuFileInputStreamApi(store)
+    private val fileOutputStream = KsuFileOutputStreamApi(store)
+    private val randomAccessFile = KsuRandomAccessApi(store)
 
     @JavascriptInterface
     fun version(): Int = KSU_IO_VERSION
@@ -38,7 +39,7 @@ class KsuIoInterface {
     }
 
     @JavascriptInterface
-    fun File(path: String): KsuFileApi = KsuFileApi(path)
+    fun File(path: String): KsuFileApi = KsuFileApi(path, store)
 
     @JavascriptInterface
     fun FileInputStream(): KsuFileInputStreamApi = fileInputStream
@@ -51,23 +52,33 @@ class KsuIoInterface {
 
     /** Closes every stream the page left open. */
     fun dispose() {
-        KsuIoStore.closeAll()
+        store.closeAll()
     }
 }
 
 /** Maximum number of simultaneously open streams, matching KernelSU. */
 private const val MAX_OPEN_STREAMS = 50
+private const val MAX_BUFFERED_FILE = 16 * 1024 * 1024
 
-internal object KsuIoStore {
+internal class KsuIoStore {
     val inputs = ConcurrentHashMap<String, ByteArrayInputStream>()
     val outputs = ConcurrentHashMap<String, KsuOutputStream>()
     val randomAccess = ConcurrentHashMap<String, KsuRandomAccess>()
 
-    fun canOpen(): Boolean = inputs.size + outputs.size + randomAccess.size < MAX_OPEN_STREAMS
+    private var closed = false
 
-    fun newId(): String = UUID.randomUUID().toString()
+    @Synchronized
+    fun <T : Any> open(handles: MutableMap<String, T>, create: () -> T?): String {
+        if (closed || inputs.size + outputs.size + randomAccess.size >= MAX_OPEN_STREAMS) return ""
+        val handle = create() ?: return ""
+        val id = UUID.randomUUID().toString()
+        handles[id] = handle
+        return id
+    }
 
+    @Synchronized
     fun closeAll() {
+        closed = true
         inputs.values.forEach { runCatching { it.close() } }
         inputs.clear()
         outputs.values.forEach { runCatching { it.commit() } }
@@ -81,7 +92,7 @@ internal object KsuIoStore {
  * `java.io.File` for a rooted path. Each predicate is a `test` in the root shell, which keeps the
  * implementation honest for files the app cannot stat itself (symlinks, special files, `/data/adb`).
  */
-class KsuFileApi(private val path: String) {
+class KsuFileApi internal constructor(private val path: String, private val store: KsuIoStore) {
 
     private val quoted: String get() = shQuote(path)
 
@@ -207,14 +218,14 @@ class KsuFileApi(private val path: String) {
 
     /** Registers a read stream for this file and returns its id. */
     @JavascriptInterface
-    fun newInputStream(): String = registerInputStream(path)
+    fun newInputStream(): String = store.registerInputStream(path)
 
     /** Registers a write stream for this file and returns its id. */
     @JavascriptInterface
-    fun newOutputStream(append: Boolean): String = registerOutputStream(path, append)
+    fun newOutputStream(append: Boolean): String = store.registerOutputStream(path, append)
 
     @JavascriptInterface
-    fun newOutputStream(): String = registerOutputStream(path, false)
+    fun newOutputStream(): String = store.registerOutputStream(path, false)
 
     override fun toString(): String = path
 
@@ -240,18 +251,19 @@ class KsuFileApi(private val path: String) {
 }
 
 /** `ksu.io().FileInputStream()`: base64 chunks, string ids. */
-class KsuFileInputStreamApi {
+class KsuFileInputStreamApi internal constructor(private val store: KsuIoStore) {
 
     @JavascriptInterface
-    fun open(path: String): String = registerInputStream(path)
+    fun open(path: String): String = store.registerInputStream(path)
 
     @JavascriptInterface
     fun read(id: String): String = read(id, DEFAULT_CHUNK)
 
     @JavascriptInterface
     fun read(id: String, maxBytes: Int): String {
-        val stream = KsuIoStore.inputs[id] ?: return ""
-        val size = maxBytes.coerceIn(1, MAX_CHUNK)
+        val stream = store.inputs[id] ?: return ""
+        if (maxBytes <= 0) return ""
+        val size = maxBytes.coerceAtMost(MAX_CHUNK)
         val buffer = ByteArray(size)
         val read = runCatching { synchronized(stream) { stream.read(buffer) } }.getOrDefault(-1)
         if (read <= 0) return ""
@@ -260,13 +272,13 @@ class KsuFileInputStreamApi {
 
     @JavascriptInterface
     fun available(id: String): Int {
-        val stream = KsuIoStore.inputs[id] ?: return 0
+        val stream = store.inputs[id] ?: return 0
         return runCatching { synchronized(stream) { stream.available() } }.getOrDefault(0)
     }
 
     @JavascriptInterface
     fun close(id: String): Boolean {
-        val stream = KsuIoStore.inputs.remove(id) ?: return false
+        val stream = store.inputs.remove(id) ?: return false
         runCatching { stream.close() }
         return true
     }
@@ -278,51 +290,44 @@ class KsuFileInputStreamApi {
 }
 
 /** `ksu.io().FileOutputStream()`: base64 chunks, string ids, flushed to disk on close. */
-class KsuFileOutputStreamApi {
+class KsuFileOutputStreamApi internal constructor(private val store: KsuIoStore) {
 
     @JavascriptInterface
-    fun open(path: String): String = registerOutputStream(path, false)
+    fun open(path: String): String = store.registerOutputStream(path, false)
 
     @JavascriptInterface
-    fun open(path: String, append: Boolean): String = registerOutputStream(path, append)
+    fun open(path: String, append: Boolean): String = store.registerOutputStream(path, append)
 
     @JavascriptInterface
     fun writeByte(id: String, b: Int): Boolean {
-        val stream = KsuIoStore.outputs[id] ?: return false
-        stream.writeByte(b)
-        return true
+        return store.outputs[id]?.write(byteArrayOf(b.toByte())) ?: false
     }
 
     @JavascriptInterface
     fun write(id: String, base64: String): Boolean {
-        val stream = KsuIoStore.outputs[id] ?: return false
+        val stream = store.outputs[id] ?: return false
+        if (base64.length > MAX_BUFFERED_FILE * 2) return false
         val bytes = runCatching { Base64.decode(base64, Base64.NO_WRAP) }.getOrNull() ?: return false
-        stream.write(bytes)
-        return true
+        return stream.write(bytes)
     }
 
-    /** Data is buffered in memory, so nothing to flush; kept for API parity. */
     @JavascriptInterface
-    fun flush(id: String): Boolean = KsuIoStore.outputs.containsKey(id)
+    fun flush(id: String): Boolean = store.outputs[id]?.commit() ?: false
 
     @JavascriptInterface
     fun close(id: String): Boolean {
-        val stream = KsuIoStore.outputs.remove(id) ?: return false
+        val stream = store.outputs.remove(id) ?: return false
         return stream.commit()
     }
 }
 
 /** `ksu.io().RandomAccessFile()` backed by an in-memory copy of the file. */
-class KsuRandomAccessApi {
+class KsuRandomAccessApi internal constructor(private val store: KsuIoStore) {
 
     @JavascriptInterface
-    fun open(path: String, mode: String): String {
-        if (!KsuIoStore.canOpen()) return ""
-        val handle = KsuRandomAccess(path, mode)
-        handle.load()
-        val id = KsuIoStore.newId()
-        KsuIoStore.randomAccess[id] = handle
-        return id
+    fun open(path: String, mode: String): String = store.open(store.randomAccess) {
+        if (mode !in setOf("r", "rw", "rws", "rwd")) null
+        else KsuRandomAccess(path, mode).takeIf { it.load() }
     }
 
     @JavascriptInterface
@@ -401,8 +406,7 @@ class KsuRandomAccessApi {
     @JavascriptInterface
     fun seek(id: String, pos: Long): Boolean {
         val handle = handle(id) ?: return false
-        handle.seek(pos)
-        return true
+        return handle.seek(pos)
     }
 
     @JavascriptInterface
@@ -414,42 +418,39 @@ class KsuRandomAccessApi {
     @JavascriptInterface
     fun setLength(id: String, newLength: Long): Boolean {
         val handle = handle(id) ?: return false
-        handle.setLength(newLength)
-        return true
+        return handle.setLength(newLength)
     }
 
     @JavascriptInterface
     fun close(id: String): Boolean {
-        val handle = KsuIoStore.randomAccess.remove(id) ?: return false
+        val handle = store.randomAccess.remove(id) ?: return false
         return handle.commit()
     }
 
-    private fun handle(id: String): KsuRandomAccess? = KsuIoStore.randomAccess[id]
+    private fun handle(id: String): KsuRandomAccess? = store.randomAccess[id]
 }
 
 /** Buffered write stream; the whole payload is written as root (base64) when it is closed. */
-internal class KsuOutputStream(private val path: String, private val append: Boolean) {
+internal class KsuOutputStream(private val path: String) {
     private val buffer = ByteArrayOutputStream()
+    private var failed = false
 
     @Synchronized
-    fun write(bytes: ByteArray) {
+    fun write(bytes: ByteArray): Boolean {
+        if (failed || bytes.size > MAX_BUFFERED_FILE) return false
+        if (bytes.size > MAX_BUFFERED_FILE - buffer.size() && !commit()) return false
         buffer.write(bytes)
-    }
-
-    @Synchronized
-    fun writeByte(value: Int) {
-        buffer.write(value)
+        return true
     }
 
     @Synchronized
     fun commit(): Boolean {
-        val payload = buffer.toByteArray()
-        return if (append) {
-            val existing = runBlocking { Shell.suReadBytes(path) } ?: ByteArray(0)
-            runBlocking { Shell.suWriteBase64(path, existing + payload) }.ok
-        } else {
-            runBlocking { Shell.suWriteBase64(path, payload) }.ok
-        }
+        if (failed) return false
+        if (buffer.size() == 0) return true
+        val written = runBlocking { Shell.suWriteBase64(path, buffer.toByteArray(), append = true) }.ok
+        buffer.reset()
+        failed = !written
+        return written
     }
 }
 
@@ -459,58 +460,79 @@ internal class KsuRandomAccess(private val path: String, private val mode: Strin
     var pointer: Int = 0
         private set
 
-    private val writable: Boolean = mode.contains("w") || mode.contains("+")
+    private val writable: Boolean = mode != "r"
+    private var dirty = false
 
-    val length: Int get() = data.size
+    var length: Int = 0
+        private set
 
-    fun load() {
-        data = runBlocking { Shell.suReadBytes(path) } ?: ByteArray(0)
-        pointer = 0
+    fun load(): Boolean {
+        val bytes = runBlocking { Shell.suReadBytes(path) }
+        if (bytes != null) {
+            if (bytes.size > MAX_BUFFERED_FILE) return false
+            data = bytes
+            length = bytes.size
+            return true
+        }
+        val quoted = shQuote(path)
+        return writable && runBlocking { Shell.su("test ! -e $quoted && : > $quoted", sensitive = true) }.ok
     }
 
-    fun commit(): Boolean = if (writable) runBlocking { Shell.suWriteBase64(path, data) }.ok else true
+    @Synchronized
+    fun commit(): Boolean = !dirty || runBlocking {
+        Shell.suWriteBase64(path, if (data.size == length) data else data.copyOf(length))
+    }.ok
 
     @Synchronized
     fun readOne(): Int {
-        if (pointer < 0 || pointer >= data.size) return -1
+        if (pointer >= length) return -1
         return data[pointer++].toInt() and 0xFF
     }
 
     @Synchronized
     fun readBytes(count: Int): ByteArray {
-        if (count <= 0) return ByteArray(0)
-        val start = pointer.coerceIn(0, data.size)
-        val end = (start + count).coerceAtMost(data.size)
+        if (count <= 0 || pointer >= length) return ByteArray(0)
+        val start = pointer
+        val end = start + minOf(count, length - start)
         pointer = end
         return data.copyOfRange(start, end)
     }
 
     @Synchronized
     fun readLine(): String? {
-        if (pointer >= data.size) return null
+        if (pointer >= length) return null
         val line = StringBuilder()
-        while (pointer < data.size) {
+        while (pointer < length) {
             val byte = data[pointer++].toInt() and 0xFF
             if (byte == '\n'.code) break
-            if (byte != '\r'.code) line.append(byte.toChar())
+            if (byte == '\r'.code) {
+                if (pointer < length && data[pointer] == '\n'.code.toByte()) pointer++
+                break
+            }
+            line.append(byte.toChar())
         }
         return line.toString()
     }
 
     @Synchronized
     fun <T> readTyped(block: (DataInputStream) -> T): T? = runCatching {
-        val start = pointer.coerceIn(0, data.size)
-        val source = ByteArrayInputStream(data, start, data.size - start)
+        check(pointer < length)
+        val start = pointer
+        val source = ByteArrayInputStream(data, start, length - start)
         val input = DataInputStream(source)
-        block(input).also { pointer = data.size - source.available() }
+        block(input).also { pointer = length - source.available() }
     }.getOrNull()
 
     @Synchronized
     fun write(bytes: ByteArray) {
+        if (!writable || bytes.isEmpty() || bytes.size > MAX_BUFFERED_FILE - pointer) return
         val end = pointer + bytes.size
-        if (end > data.size) data = data.copyOf(maxOf(end, data.size * 2))
+        ensureCapacity(end)
+        if (pointer > length) data.fill(0, length, pointer)
         System.arraycopy(bytes, 0, data, pointer, bytes.size)
+        length = maxOf(length, end)
         pointer = end
+        dirty = true
     }
 
     @Synchronized
@@ -523,89 +545,136 @@ internal class KsuRandomAccess(private val path: String, private val mode: Strin
     }
 
     @Synchronized
-    fun seek(position: Long) {
-        pointer = position.coerceIn(0L, data.size.toLong()).toInt()
+    fun seek(position: Long): Boolean {
+        if (position !in 0L..MAX_BUFFERED_FILE.toLong()) return false
+        pointer = position.toInt()
+        return true
     }
 
     @Synchronized
-    fun setLength(newLength: Long) {
-        val size = newLength.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
-        data = data.copyOf(size)
-        pointer = pointer.coerceAtMost(size)
+    fun setLength(newLength: Long): Boolean {
+        if (!writable || newLength !in 0L..MAX_BUFFERED_FILE.toLong()) return false
+        val size = newLength.toInt()
+        if (size < length) pointer = pointer.coerceAtMost(size)
+        if (size > length) {
+            ensureCapacity(size)
+            data.fill(0, length, size)
+        }
+        if (size != length) {
+            length = size
+            dirty = true
+        }
+        return true
+    }
+
+    private fun ensureCapacity(size: Int) {
+        if (size > data.size) {
+            data = data.copyOf(maxOf(size, data.size * 2).coerceAtMost(MAX_BUFFERED_FILE))
+        }
     }
 }
 
 /** Registers a buffered read stream over [path] and returns its id, or "" when it cannot be opened. */
-internal fun registerInputStream(path: String): String {
-    if (!KsuIoStore.canOpen()) return ""
-    val bytes = runBlocking { Shell.suReadBytes(path) } ?: return ""
-    val id = KsuIoStore.newId()
-    KsuIoStore.inputs[id] = ByteArrayInputStream(bytes)
-    return id
+private fun KsuIoStore.registerInputStream(path: String): String = open(inputs) {
+    runBlocking { Shell.suReadBytes(path) }?.takeIf { it.size <= MAX_BUFFERED_FILE }?.let(::ByteArrayInputStream)
 }
 
 /** Registers a buffered write stream for [path] and returns its id, or "" when too many are open. */
-internal fun registerOutputStream(path: String, append: Boolean): String {
-    if (!KsuIoStore.canOpen()) return ""
-    val id = KsuIoStore.newId()
-    KsuIoStore.outputs[id] = KsuOutputStream(path, append)
-    return id
+private fun KsuIoStore.registerOutputStream(path: String, append: Boolean): String = open(outputs) {
+    val redirect = if (append) ">>" else ">"
+    val result = runBlocking { Shell.su(": $redirect ${shQuote(path)}", sensitive = true) }
+    if (result.ok) KsuOutputStream(path) else null
 }
 
 /** Nested `ksu.pm()` API (package manager). */
-class KsuPmInterface(private val context: Context) {
+class KsuPmInterface internal constructor(private val context: Context, private val shell: WebUiShell) {
+    private data class InstalledApp(val name: String, val uid: Int, val version: Long, val system: Boolean)
+
+    private val packageManager = context.packageManager
+    private val currentUser = android.os.Process.myUid() / 100_000
+    private val userIdPattern = Regex("""UserInfo\{(\d+):""")
+    private val packagePattern = Regex("""^package:(\S+)\s+versionCode:(\d+)\s+uid:(\d+)$""")
+    private var cachedApps = emptyList<InstalledApp>()
+    private var scannedAt = -30_000L
+
+    private fun installedApps(): List<InstalledApp> {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - scannedAt < 30_000L) return cachedApps
+        val local = packageManager.getInstalledPackages(0).mapNotNull { pkg ->
+            val info = pkg.applicationInfo ?: return@mapNotNull null
+            InstalledApp(pkg.packageName, info.uid, pkg.longVersionCode, info.flags and ApplicationInfo.FLAG_SYSTEM != 0)
+        }
+        val users = runBlocking { shell.exec("cmd user list") }.out
+        val otherUsers = userIdPattern.findAll(users).mapNotNull { it.groupValues[1].toIntOrNull() }
+            .filter { it != currentUser }.distinct()
+        val other = otherUsers.flatMap { user ->
+            val result = runBlocking {
+                shell.exec("cmd package list packages -s --user $user; echo ---; " +
+                    "cmd package list packages -U --show-versioncode --user $user")
+            }.out
+            val system = result.substringBefore("---").lineSequence().mapNotNull {
+                it.trim().takeIf { line -> line.startsWith("package:") }?.substringAfter(':')
+            }.toSet()
+            result.substringAfter("---", "").lineSequence().mapNotNull { line ->
+                val match = packagePattern.matchEntire(line.trim()) ?: return@mapNotNull null
+                val (name, version, uid) = match.destructured
+                val fullUid = uid.toIntOrNull() ?: return@mapNotNull null
+                InstalledApp(name, fullUid, version.toLongOrNull() ?: 0, name in system)
+            }
+        }.toList()
+        scannedAt = now
+        cachedApps = local + other
+        return cachedApps
+    }
 
     @JavascriptInterface
     fun version(): Int = 1
 
     @JavascriptInterface
     fun listPackages(type: String): String {
-        val packages = JSONArray()
-        runCatching {
-            context.packageManager.getInstalledApplications(0).forEach { app ->
-                val system = (app.flags and ApplicationInfo.FLAG_SYSTEM) != 0
-                val include = when (type.lowercase()) {
-                    "system" -> system
-                    "user" -> !system
-                    else -> true
-                }
-                if (include) packages.put(app.packageName)
+        val filter = type.lowercase()
+        val packages = installedApps().filter {
+            when (filter) {
+                "system" -> it.system
+                "user" -> !it.system
+                else -> true
             }
-        }
-        return packages.toString()
+        }.map { it.name }.distinct().sorted()
+        return JSONArray(packages).toString()
     }
 
     @JavascriptInterface
-    fun getPackagesInfo(packageNamesJson: String): String {
+    fun getPackagesInfo(packageNamesJson: String): String = packagesInfo(packageNamesJson, allUsers = true)
+
+    internal fun packagesInfo(packageNamesJson: String, allUsers: Boolean): String {
         val result = JSONArray()
         val names = runCatching { JSONArray(packageNamesJson) }.getOrNull() ?: return "[]"
+        val installed = installedApps().groupBy { it.name }
         for (i in 0 until names.length()) {
             val packageName = names.optString(i)
-            val info = runCatching { context.packageManager.getApplicationInfo(packageName, 0) }.getOrNull()
-            val obj = JSONObject()
-            obj.put("packageName", packageName)
-            if (info == null) {
-                obj.put("error", "Package not found or inaccessible")
-                result.put(obj)
+            val candidates = installed[packageName].orEmpty()
+            if (candidates.isEmpty()) {
+                result.put(JSONObject().put("packageName", packageName).put("error", "Package not found or inaccessible"))
                 continue
             }
-            obj.put("appLabel", runCatching { context.packageManager.getApplicationLabel(info).toString() }.getOrDefault(packageName))
-            val packageInfo = runCatching { context.packageManager.getPackageInfo(packageName, 0) }.getOrNull()
-            obj.put("versionName", packageInfo?.versionName ?: "")
-            obj.put(
-                "versionCode",
-                packageInfo?.let {
-                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
-                        it.longVersionCode
-                    } else {
-                        @Suppress("DEPRECATION")
-                        it.versionCode.toLong()
-                    }
-                } ?: 0L,
-            )
-            obj.put("isSystem", (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0)
-            obj.put("uid", info.uid)
-            result.put(obj)
+            val packageInfo = runCatching {
+                packageManager.getPackageInfo(packageName, android.content.pm.PackageManager.MATCH_UNINSTALLED_PACKAGES)
+            }.getOrNull()
+            val label = packageInfo?.applicationInfo?.let {
+                runCatching { packageManager.getApplicationLabel(it).toString() }.getOrNull()
+            } ?: packageName
+            val entries = if (allUsers) candidates else candidates.take(1)
+            entries.forEach { app ->
+                result.put(JSONObject().apply {
+                    put("packageName", packageName)
+                    put("appLabel", label)
+                    put("versionName", packageInfo?.versionName.orEmpty())
+                    put("versionCode", app.version)
+                    put("isSystem", app.system)
+                    put("uid", app.uid)
+                    if (allUsers) put("userId", app.uid / 100_000)
+                })
+            }
         }
         return result.toString()
     }

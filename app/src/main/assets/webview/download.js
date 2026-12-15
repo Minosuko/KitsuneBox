@@ -57,13 +57,6 @@
                 throw new Error('Failed to complete download');
             }
 
-            const a = document.createElement('a');
-            a.href = downloadId;
-            a.download = fileName;
-            a.style.display = 'none';
-            document.body.appendChild(a);
-            a.click();
-            document.body.removeChild(a);
         } catch (error) {
             ksu_download.cancelChunkedDownload(downloadId);
             throw error;
@@ -90,9 +83,12 @@
         }
 
         if (url.protocol === 'blob:' || url.protocol === 'data:' || isInternal) {
-            const blob = (url.protocol === 'blob:' && blobMap.has(url.href))
-                ? blobMap.get(url.href)
-                : await (await fetch(url.href, { credentials: 'include' })).blob();
+            let blob = blobMap.get(url.href);
+            if (!blob) {
+                const response = await fetch(url.href, { credentials: 'include' });
+                if (!response.ok) throw new Error(`Download request failed: ${response.status}`);
+                blob = await response.blob();
+            }
 
             if (blob.size > SIZE_THRESHOLD) {
                 await downloadChunked(blob, fileName);
@@ -106,7 +102,7 @@
     };
 
     document.addEventListener('click', (event) => {
-        const anchor = event.target.closest('a[download]');
+        const anchor = event.target instanceof Element ? event.target.closest('a[download]') : null;
         if (!anchor || !anchor.href) return;
         if (new URL(anchor.href, location.href).hostname === INTERNAL_BLOB_HOST) return;
         event.preventDefault();

@@ -13,6 +13,7 @@ import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.content.res.Configuration
 import android.util.LruCache
 import android.view.Gravity
 import android.view.ViewGroup
@@ -84,7 +85,7 @@ class WebUiActivity : ComponentActivity() {
 
     /** True once the page took over the window insets (`enableInsets` / `internal/insets.css`). */
     private var isInsetsEnabled = false
-    private var insets = IntInsets()
+    @Volatile private var insets = IntInsets()
     private var insetsContinuation: CancellableContinuation<Unit>? = null
 
     private val fileChooserLauncher =
@@ -144,6 +145,10 @@ class WebUiActivity : ComponentActivity() {
         // Resolve the chooser while its WebView is still alive, then release the renderer view.
         filePathCallback?.onReceiveValue(null)
         filePathCallback = null
+        webViewInterface?.dispose()
+        webViewInterface = null
+        ksuDownloadInterface?.destroy()
+        ksuDownloadInterface = null
         webView?.let { view ->
             view.stopLoading()
             view.removeJavascriptInterface("ksu")
@@ -154,16 +159,26 @@ class WebUiActivity : ComponentActivity() {
         webView = null
         container = null
 
-        // Close any file streams the page left open.
-        runCatching { webViewInterface?.dispose() }
-        webViewInterface = null
-        runCatching { ksuDownloadInterface?.destroy() }
-        ksuDownloadInterface = null
         // Some pages call ksu.fullScreen(true) and never restore the bars themselves; without this
         // the status bar would stay hidden for the whole app after leaving the WebUI.
         KsuWebViewInterface.restoreSystemBars(this)
         // An asset read may still hold the shell lock; don't wait on it on the UI thread.
         Dispatchers.IO.dispatch(EmptyCoroutineContext) { PersistentRootShell.close() }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        webView?.onResume()
+    }
+
+    override fun onPause() {
+        webView?.onPause()
+        super.onPause()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        webView?.settings?.textZoom = (newConfig.fontScale * 100).roundToInt()
     }
 
     /** The temporary content view shown while the WebView is being set up (APatch shows a spinner). */
@@ -181,12 +196,15 @@ class WebUiActivity : ComponentActivity() {
 
     private suspend fun setupWebView() {
         val moduleId = intent.getStringExtra(EXTRA_MODULE_ID).orEmpty()
-        if (moduleId.isBlank()) {
+        if (!moduleId.matches(Regex("[A-Za-z0-9_.-]+")) || moduleId == "." || moduleId == "..") {
             finish()
             return
         }
         val moduleName = intent.getStringExtra(EXTRA_MODULE_NAME) ?: moduleId
-        val webRoot = File(intent.getStringExtra(EXTRA_WEB_ROOT) ?: "/data/adb/modules/$moduleId/webroot")
+        val moduleRoot = File("/data/adb/modules/$moduleId")
+        val requestedRoot = intent.getStringExtra(EXTRA_WEB_ROOT)
+        val webRoot = listOf(File(moduleRoot, "webroot"), File(moduleRoot, "webui"))
+            .firstOrNull { it.absolutePath == requestedRoot } ?: File(moduleRoot, "webroot")
 
         // Same task label format as APatch ("APatch - <module name>").
         val appLabel = runCatching { packageManager.getApplicationLabel(applicationInfo) }
@@ -222,16 +240,21 @@ class WebUiActivity : ComponentActivity() {
             val bar = windowInsets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
             )
-            insets = IntInsets(
+            val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
+            val updatedInsets = IntInsets(
                 top = (bar.top / density).roundToInt(),
                 bottom = (bar.bottom / density).roundToInt(),
                 left = (bar.left / density).roundToInt(),
                 right = (bar.right / density).roundToInt(),
             )
+            if (insets != updatedInsets) {
+                insets = updatedInsets
+                updatePageInsets()
+            }
             if (isInsetsEnabled) {
-                view.setPadding(0, 0, 0, 0)
+                view.setPadding(0, 0, 0, ime.bottom)
             } else {
-                view.setPadding(bar.left, bar.top, bar.right, bar.bottom)
+                view.setPadding(bar.left, bar.top, bar.right, maxOf(ime.bottom, bar.bottom))
             }
             insetsContinuation?.resumeWith(Result.success(Unit))
             insetsContinuation = null
@@ -257,7 +280,7 @@ class WebUiActivity : ComponentActivity() {
         insetsContinuation = null
 
         val assetLoader = WebViewAssetLoader.Builder()
-            .setDomain("mui.kernelsu.org")
+            .setDomain(WEBUI_HOST)
             .addPathHandler(
                 "/",
                 SuFilePathHandler(
@@ -271,6 +294,10 @@ class WebUiActivity : ComponentActivity() {
 
         val documentStartScript = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
         val webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                webViewInterface?.onDocumentStarted()
+            }
+
             override fun shouldOverrideUrlLoading(
                 view: WebView,
                 request: WebResourceRequest,
@@ -280,9 +307,10 @@ class WebUiActivity : ComponentActivity() {
                 // Our own domain: let the WebView load it normally so shouldInterceptRequest (and the
                 // asset loader) serves it. Blindly calling loadUrl() here reloads the page a second
                 // time and breaks some WebUIs' in-page navigation / history.
-                if (url.host == "mui.kernelsu.org" && (scheme == "https" || scheme == "http")) {
+                if (url.isWebUiOrigin()) {
                     return false
                 }
+                if (!request.isForMainFrame || url.host == WEBUI_HOST || KsuDownloadInterface.isSessionUrl(url)) return true
                 // External / non-http links (https://…, tel:, mailto:, intent:, …): hand them to the
                 // system instead of navigating this sandboxed WebView away from the module.
                 if (scheme == "http" || scheme == "https" || scheme == "tel" ||
@@ -297,8 +325,7 @@ class WebUiActivity : ComponentActivity() {
                     }
                     return true
                 }
-                // Unknown/in-app schemes: let the WebView try to handle them.
-                return false
+                return true
             }
 
             override fun shouldInterceptRequest(
@@ -306,9 +333,9 @@ class WebUiActivity : ComponentActivity() {
                 request: WebResourceRequest,
             ): WebResourceResponse? {
                 val url = request.url
-                // Blob downloads (ksu_download chunked path): serve the spooled file so the
-                // WebView's download manager can offer it with the right name.
-                BlobDownloadHandler.shouldInterceptRequest(request)?.let { return it }
+                if (KsuDownloadInterface.isSessionUrl(url) || (request.isForMainFrame && !url.isWebUiOrigin())) {
+                    return missingResource()
+                }
                 // `ksu://icon/<pkg>`: module WebUIs request the app icon of a package (e.g. to show
                 // which app a rule applies to). Serve it as a PNG, like APatch does.
                 if (url.scheme.equals("ksu", ignoreCase = true) &&
@@ -318,16 +345,23 @@ class WebUiActivity : ComponentActivity() {
                     if (pkg.isNotBlank()) {
                         iconResponse(pkg)?.let { return it }
                     }
+                    return missingResource()
                 }
-                return assetLoader.shouldInterceptRequest(url)
+                return if (url.host == WEBUI_HOST) {
+                    if (url.isWebUiOrigin()) assetLoader.shouldInterceptRequest(url) ?: missingResource()
+                    else missingResource()
+                } else {
+                    null
+                }
             }
 
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                 webCanGoBack = view?.canGoBack() == true
                 // Older WebViews need the navigation hook to install the download helper.
-                if (!documentStartScript && url != null && url != "about:blank") {
+                if (!documentStartScript && url != null && Uri.parse(url).isWebUiOrigin()) {
                     injectDownloadHelper()
                 }
+                updatePageInsets()
                 super.doUpdateVisitedHistory(view, url, isReload)
             }
 
@@ -355,10 +389,11 @@ class WebUiActivity : ComponentActivity() {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.allowFileAccess = false
+            settings.textZoom = (resources.configuration.fontScale * 100).roundToInt()
             // Modern module UIs (window.open credit links, mixed-content assets) expect these two;
             // the upstream managers default to them being off, but they are harmless otherwise.
             settings.javaScriptCanOpenWindowsAutomatically = true
-            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
 
             val bridge = KsuWebViewInterface(
                 context = this@WebUiActivity,
@@ -370,15 +405,12 @@ class WebUiActivity : ComponentActivity() {
             webViewInterface = bridge
             addJavascriptInterface(bridge, "ksu")
 
-            // KernelSU `ksu_download` bridge: save small blobs to Downloads, spool big blobs
-            // through BlobDownloadHandler, open external links in the browser.
+            // Both managers expose this name to the bundled download helper.
             val downloadInterface = KsuDownloadInterface(this@WebUiActivity)
             ksuDownloadInterface = downloadInterface
             addJavascriptInterface(downloadInterface, "ksu_download")
             setDownloadListener { url, _, _, _, _ ->
-                if (Uri.parse(url).host != "blob-download.kernelsu.internal") {
-                    downloadInterface.openExternal(url)
-                }
+                downloadInterface.openExternal(url)
             }
 
             setWebViewClient(webViewClient)
@@ -426,10 +458,10 @@ class WebUiActivity : ComponentActivity() {
                 WebViewCompat.addDocumentStartJavaScript(
                     this,
                     "if (window.top === window) { $downloadJs }",
-                    setOf("https://mui.kernelsu.org", "http://mui.kernelsu.org"),
+                    setOf("https://$WEBUI_HOST"),
                 )
             }
-            loadUrl("https://mui.kernelsu.org/index.html")
+            loadUrl("https://$WEBUI_HOST/index.html")
         }
     }
 
@@ -442,8 +474,22 @@ class WebUiActivity : ComponentActivity() {
             if (isInsetsEnabled != enable) {
                 isInsetsEnabled = enable
                 container?.let { ViewCompat.requestApplyInsets(it) }
+                updatePageInsets()
             }
         }
+    }
+
+    private fun updatePageInsets() {
+        val view = webView ?: return
+        if (view.url?.let { Uri.parse(it).isWebUiOrigin() } != true) return
+        val current = insets
+        val values = listOf("top" to current.top, "right" to current.right,
+            "bottom" to current.bottom, "left" to current.left)
+        val assignments = values.joinToString("") { (side, value) ->
+            if (isInsetsEnabled) "s.setProperty('--safe-area-inset-$side','${value}px');"
+            else "s.removeProperty('--safe-area-inset-$side');"
+        }
+        view.evaluateJavascript("(function(){var s=document.documentElement?.style;if(s){$assignments}})();", null)
     }
 
     /**
@@ -487,6 +533,14 @@ class WebUiActivity : ComponentActivity() {
     }
 
     companion object {
+        private const val WEBUI_HOST = "mui.kernelsu.org"
+
+        private fun Uri.isWebUiOrigin(): Boolean =
+            scheme == "https" && host == WEBUI_HOST && userInfo == null && (port == -1 || port == 443)
+
+        private fun missingResource() = WebResourceResponse(
+            "text/plain", "utf-8", 404, "Not Found", emptyMap(), ByteArrayInputStream(ByteArray(0)),
+        )
         const val EXTRA_MODULE_ID = "module_id"
         const val EXTRA_MODULE_NAME = "module_name"
         const val EXTRA_WEB_ROOT = "web_root"

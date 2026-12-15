@@ -22,6 +22,8 @@ internal object EsStrings {
         "Preview ready. Can confirm={0}, issues={1}" to "Vista previa lista. Se pueden confirmar={0}, problemas={1}",
         "Download failed" to "Error al descargar",
         "Download failed: {0}: {1}" to "Error al descargar: {0}: {1}",
+        "Download failed: {0}" to "Error al descargar: {0}",
+        "Saved to Downloads: {0}" to "Guardado en Descargas: {0}",
         "Download link is not ready yet. Pull to refresh, then try again." to "El enlace de descarga aún no está listo. Desliza para actualizar e inténtalo de nuevo.",
         "File exceeds {0}MB" to "El archivo supera {0}MB",
         "Cannot read the selected file" to "No se puede leer el archivo seleccionado",

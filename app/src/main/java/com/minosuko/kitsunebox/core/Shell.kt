@@ -181,14 +181,16 @@ object Shell {
         path: String,
         bytes: ByteArray,
         timeoutMs: Long = DEFAULT_TIMEOUT_MS,
+        append: Boolean = false,
     ): ShellResult = withContext(Dispatchers.IO) {
         val quoted = shQuote(path)
         var written = -1L
         val result = try {
             val encoded = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+            val script = if (append) "base64 -d >> $quoted" else "base64 -d > $quoted && stat -c %s $quoted"
             val process = ProcessBuilder(
                 "su", "-c",
-                "base64 -d > $quoted && stat -c %s $quoted",
+                script,
             ).start()
             val errStream = Drainer(process.errorStream)
             errStream.start()
@@ -213,7 +215,8 @@ object Shell {
             }
             outStream.join(2_000)
             errStream.join(2_000)
-            written = outStream.text().trim().toLongOrNull() ?: -1L
+            written = if (append && finished && process.exitValue() == 0) bytes.size.toLong()
+            else outStream.text().trim().toLongOrNull() ?: -1L
             ShellResult(
                 code = if (finished) process.exitValue() else -1,
                 out = written.toString(),
@@ -466,7 +469,7 @@ object PersistentRootShell {
             }
 
             val marker = nextMarkerLocked()
-            val command = "base64 < ${shQuote(path)} 2>/dev/null\n${echoCommand(marker)}\n"
+            val command = "base64 2>/dev/null < ${shQuote(path)}\nprintf '\\n%s\\n' \"\$?\"\n${echoCommand(marker)}\n"
 
             val raw = runCatching { exchange(current, command, marker, READ_TIMEOUT_MS) }.getOrNull()
             if (raw == null) {
@@ -484,7 +487,10 @@ object PersistentRootShell {
             }
             probeFailures = 0
 
-            val text = raw.trim()
+            val result = raw.trimEnd()
+            // Empty files are valid; failed reads must not become successful empty responses.
+            if (result.substringAfterLast('\n').trim() != "0") return null
+            val text = result.substringBeforeLast('\n', "").trim()
             if (text.length > MAX_PAYLOAD_BYTES) {
                 shutdownLocked(current)
                 DiagLog.warn("shell", "persistent root shell returned an oversized payload for $path")
