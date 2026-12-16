@@ -811,6 +811,8 @@ internal object ZhCnStrings {
         "Write refused: {0}" to "拒绝写入：{0}",
         "Writing new keybox" to "写入新密钥",
         "XML parsing failed" to "XML 解析失败",
+        "DOCTYPE is not allowed in keybox XML" to "密钥盒 XML 不允许使用 DOCTYPE",
+        "Unresolved XML entity" to "无法解析的 XML 实体",
         "XML parsing failed: {0}: {1}" to "XML 解析失败：{0}: {1}",
         "Yes (source rating 3/3)" to "是（来源评级 3/3）",
         "Zygisk implementations" to "Zygisk 实现",

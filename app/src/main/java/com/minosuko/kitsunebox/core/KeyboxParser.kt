@@ -62,15 +62,17 @@ object KeyboxParser {
         try {
             val parser = Xml.newPullParser()
             parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
-            // Refuse DOCTYPE declarations: keybox.xml never has a DTD, and external entity
-            // resolution (XXE) would let a crafted file read local files during parsing.
-            runCatching {
-                parser.setFeature("http://xmlpull.org/v1/doc/features.html#process-docdecl", false)
+            // Disable DTD processing, then inspect tokens so a DOCTYPE is rejected
+            // even when the parser would otherwise silently skip it.
+            if (parser.getFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL)) {
+                parser.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false)
             }
             parser.setInput(ByteArrayInputStream(bytes), null)
             var event = parser.eventType
             while (event != XmlPullParser.END_DOCUMENT) {
                 when (event) {
+                    XmlPullParser.DOCDECL -> error(tr("DOCTYPE is not allowed in keybox XML"))
+
                     XmlPullParser.START_TAG -> {
                         currentTag = parser.name
                         when (parser.name) {
@@ -95,10 +97,11 @@ object KeyboxParser {
                         }
                     }
 
-                    XmlPullParser.TEXT -> {
+                    XmlPullParser.TEXT, XmlPullParser.CDSECT, XmlPullParser.ENTITY_REF -> {
+                        val text = parser.text ?: error(tr("Unresolved XML entity"))
                         when (currentTag) {
-                            "Certificate" -> certificateBuffer.append(parser.text)
-                            "PrivateKey" -> privateKeyBuffer.append(parser.text)
+                            "Certificate" -> certificateBuffer.append(text)
+                            "PrivateKey" -> privateKeyBuffer.append(text)
                         }
                     }
 
@@ -134,7 +137,7 @@ object KeyboxParser {
                         currentTag = null
                     }
                 }
-                event = parser.next()
+                event = parser.nextToken()
             }
         } catch (t: Throwable) {
             DiagLog.error("keybox", tr("XML parsing failed"), t)
@@ -182,8 +185,8 @@ object KeyboxParser {
 
     /**
      * Signs a probe with the private key and verifies the signature against the certificate's
-     * public key. Avoids key-type heuristics (EC curve APIs differ across API levels); the
-     * signature either verifies or it does not, so no BouncyCastle needed.
+     * public key. Selects the ECDSA digest by curve size, with SHA-256 as the fallback
+     * when the provider does not expose the EC parameters.
      *
      * @return true = match, false = mismatch, null = not verifiable (unsupported key type / parse error).
      */
@@ -203,7 +206,16 @@ object KeyboxParser {
         }.getOrNull() ?: return null
 
         val signatureAlgorithm = when (privateKey.algorithm.uppercase(Locale.US)) {
-            "EC", "ECDSA" -> "SHA256withECDSA"
+            "EC", "ECDSA" -> {
+                val bits = runCatching {
+                    (privateKey as? java.security.interfaces.ECPrivateKey)?.params?.curve?.field?.fieldSize
+                }.getOrNull()
+                when {
+                    bits == null || bits <= 256 -> "SHA256withECDSA"
+                    bits <= 384 -> "SHA384withECDSA"
+                    else -> "SHA512withECDSA"
+                }
+            }
             "RSA" -> "SHA256withRSA"
             else -> return null
         }

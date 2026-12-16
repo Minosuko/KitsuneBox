@@ -249,6 +249,8 @@ internal object EsStrings {
         "The original file does not exist; no rollback needed." to "El archivo original no existe; no es necesario revertir.",
         "Attempted rollback from {0}; the original backup was kept." to "Se intentó revertir desde {0}; la copia de seguridad original se conservó.",
         "XML parsing failed" to "Error al analizar el XML",
+        "DOCTYPE is not allowed in keybox XML" to "No se permite DOCTYPE en el XML del keybox",
+        "Unresolved XML entity" to "Entidad XML sin resolver",
         "XML parsing failed: {0}: {1}" to "Error al analizar el XML: {0}: {1}",
         "Missing <AndroidAttestation> root tag" to "Falta la etiqueta raíz <AndroidAttestation>",
         "No <Keybox> node" to "No hay nodo <Keybox>",

@@ -1,5 +1,7 @@
 # KitsuneBox
 
+<img src="KitsuneBox.png" width="128" alt="KitsuneBox icon" />
+
 [English](README.md) · [简体中文](README_zh.md)
 
 A **Tricky Store `keybox.xml` viewer and manager** for rooted Android devices, written in Kotlin + Jetpack Compose with UI built on [mochi-compose](https://github.com/feice11/mochi-compose).

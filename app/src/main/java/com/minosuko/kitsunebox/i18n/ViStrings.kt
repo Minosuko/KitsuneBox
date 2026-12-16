@@ -249,6 +249,8 @@ internal object ViStrings {
         "The original file does not exist; no rollback needed." to "Tệp gốc không tồn tại; không cần rollback.",
         "Attempted rollback from {0}; the original backup was kept." to "Đã thử rollback từ {0}; bản sao lưu gốc được giữ lại.",
         "XML parsing failed" to "Phân tích XML thất bại",
+        "DOCTYPE is not allowed in keybox XML" to "Không cho phép DOCTYPE trong XML của keybox",
+        "Unresolved XML entity" to "Thực thể XML chưa được xác định",
         "XML parsing failed: {0}: {1}" to "Phân tích XML thất bại: {0}: {1}",
         "Missing <AndroidAttestation> root tag" to "Thiếu thẻ gốc <AndroidAttestation>",
         "No <Keybox> node" to "Không có nút <Keybox>",

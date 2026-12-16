@@ -252,6 +252,8 @@ internal object EnStrings {
         "The original file does not exist; no rollback needed." to "The original file does not exist; no rollback needed.",
         "Attempted rollback from {0}; the original backup was kept." to "Attempted rollback from {0}; the original backup was kept.",
         "XML parsing failed" to "XML parsing failed",
+        "DOCTYPE is not allowed in keybox XML" to "DOCTYPE is not allowed in keybox XML",
+        "Unresolved XML entity" to "Unresolved XML entity",
         "XML parsing failed: {0}: {1}" to "XML parsing failed: {0}: {1}",
         "Missing <AndroidAttestation> root tag" to "Missing <AndroidAttestation> root tag",
         "No <Keybox> node" to "No <Keybox> node",

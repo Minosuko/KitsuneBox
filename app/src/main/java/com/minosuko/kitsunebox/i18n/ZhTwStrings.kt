@@ -251,6 +251,8 @@ internal object ZhTwStrings {
         "The original file does not exist; no rollback needed." to "原檔案不存在，無需回滾。",
         "Attempted rollback from {0}; the original backup was kept." to "已嘗試從 {0} 回滾，原備份保留。",
         "XML parsing failed" to "XML 解析失敗",
+        "DOCTYPE is not allowed in keybox XML" to "金鑰盒 XML 不允許使用 DOCTYPE",
+        "Unresolved XML entity" to "無法解析的 XML 實體",
         "XML parsing failed: {0}: {1}" to "XML 解析失敗：{0}: {1}",
         "Missing <AndroidAttestation> root tag" to "缺少 <AndroidAttestation> 根標籤",
         "No <Keybox> node" to "沒有 <Keybox> 節點",

@@ -1,5 +1,7 @@
 # KitsuneBox
 
+<img src="KitsuneBox.png" width="128" alt="KitsuneBox 图标" />
+
 [English](README.md) · [简体中文](README_zh.md)
 
 一个面向 Android Root 环境的 **Tricky Store `keybox.xml` 查看与管理工具**，使用 Kotlin + Jetpack Compose 编写，界面基于 [mochi-compose](https://github.com/feice11/mochi-compose)。

@@ -37,4 +37,5 @@ signing/
 
 # ---- Working files ----
 .workbuddy/
+*.miora
 Kitsune.jpg
