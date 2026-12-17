@@ -20,6 +20,10 @@ object Http {
 
     suspend fun getText(url: String): String = String(getBytes(url), Charsets.UTF_8)
 
+    /** GET returning UTF-8 text with extra request headers (for example a `Referer`). */
+    suspend fun getText(url: String, headers: Map<String, String>): String =
+        String(readResponse(url, DEFAULT_MAX_BYTES, headers = headers), Charsets.UTF_8)
+
     /** Maximum number of redirects followed per request; every hop is re-checked for HTTPS. */
     private const val MAX_REDIRECTS = 5
 
@@ -51,6 +55,7 @@ object Http {
         /** Accept header; set BEFORE the request is sent — headers cannot be changed afterwards. */
         accept: String = "application/json, application/xml, text/plain, */*",
         etag: String? = null,
+        headers: Map<String, String> = emptyMap(),
     ): HttpURLConnection {
         var current = checkedUrl(url)
         var redirects = 0
@@ -62,6 +67,7 @@ object Http {
                 instanceFollowRedirects = false
                 setRequestProperty("User-Agent", USER_AGENT)
                 setRequestProperty("Accept", accept)
+                headers.forEach { (name, value) -> setRequestProperty(name, value) }
                 if (etag != null && current == url) setRequestProperty("If-None-Match", etag)
             }
             val code = connection.responseCode
@@ -295,6 +301,7 @@ object Http {
         maxBytes: Long,
         onProgress: ((read: Long, total: Long) -> Unit)? = null,
         etag: String? = null,
+        headers: Map<String, String> = emptyMap(),
         readBody: ((HttpURLConnection) -> Boolean)? = null,
     ): ByteArray = withContext(Dispatchers.IO) {
         var connection: HttpURLConnection? = null
@@ -310,6 +317,7 @@ object Http {
                 url,
                 accept = if (readBody == null) "*/*" else "application/vnd.github+json",
                 etag = etag,
+                headers = headers,
             )
             // On cancel, disconnect so the blocking read returns immediately instead of waiting for the timeout.
             completionHandle = currentCoroutineContext().job.invokeOnCompletion { cause ->

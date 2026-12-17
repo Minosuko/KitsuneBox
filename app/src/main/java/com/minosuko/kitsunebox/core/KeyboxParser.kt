@@ -19,6 +19,8 @@ data class KeyboxMeta(
     val declaredCertificates: Int?,
     val certificateCount: Int,
     val earliestExpiry: Long?,
+    /** The notBefore of the same certificate as [earliestExpiry], used to compute the remaining-lifetime percentage. */
+    val earliestIssuedAt: Long? = null,
     val sha256: String,
     val size: Int,
     val error: String? = null,
@@ -48,7 +50,7 @@ object KeyboxParser {
         var declaredCerts: Int? = null
         var privateKeys = 0
         var certificates = 0
-        val expiryCandidates = mutableListOf<Long>()
+        val validityCandidates = mutableListOf<CertValidity>()
         var sawRootTag = false
         var currentTag: String? = null
         val certificateBuffer = StringBuilder()
@@ -110,7 +112,7 @@ object KeyboxParser {
                             "Certificate" -> {
                                 certificates++
                                 val text = certificateBuffer.toString()
-                                parseCertificate(text)?.let { expiryCandidates += it }
+                                parseCertificate(text)?.let { validityCandidates += it }
                                 if (currentCertificate == null) currentCertificate = text
                             }
                             "PrivateKey" -> {
@@ -169,6 +171,8 @@ object KeyboxParser {
         }
 
 
+        // Take the issue/expiry time of the same certificate so the percentage is remaining / that certificate's own lifetime.
+        val earliest = validityCandidates.minByOrNull { it.expiresAt }
         return KeyboxMeta(
             valid = error == null,
             keyboxCount = keyboxCount,
@@ -176,7 +180,8 @@ object KeyboxParser {
             algorithm = algorithm,
             declaredCertificates = declaredCerts,
             certificateCount = certificates,
-            earliestExpiry = expiryCandidates.minOrNull(),
+            earliestExpiry = earliest?.expiresAt,
+            earliestIssuedAt = earliest?.issuedAt,
             sha256 = sha,
             size = bytes.size,
             error = error,
@@ -191,7 +196,7 @@ object KeyboxParser {
      * @return true = match, false = mismatch, null = not verifiable (unsupported key type / parse error).
      */
     private fun privateKeyMatchesCertificate(privateKeyPem: String, certificatePem: String): Boolean? {
-        val keyDer = pemBody(privateKeyPem, "PRIVATEKEY") ?: return null
+        val keyDer = privateKeyDer(privateKeyPem) ?: return null
         val certDer = pemBody(certificatePem, "CERTIFICATE") ?: return null
         val privateKey = runCatching {
             val spec = java.security.spec.PKCS8EncodedKeySpec(keyDer)
@@ -205,7 +210,17 @@ object KeyboxParser {
                 .generateCertificate(ByteArrayInputStream(certDer)) as X509Certificate
         }.getOrNull() ?: return null
 
-        val signatureAlgorithm = when (privateKey.algorithm.uppercase(Locale.US)) {
+        // Different key families (e.g. EC key with RSA cert) are definitely a mismatch, not "unverifiable".
+        val keyAlg = privateKey.algorithm.uppercase(Locale.US)
+        val certAlg = cert.publicKey.algorithm.uppercase(Locale.US)
+        val sameFamily = when {
+            (keyAlg == "EC" || keyAlg == "ECDSA") && (certAlg == "EC" || certAlg == "ECDSA") -> true
+            keyAlg == "RSA" && certAlg == "RSA" -> true
+            else -> false
+        }
+        if (!sameFamily) return false
+
+        val signatureAlgorithm = when (keyAlg) {
             "EC", "ECDSA" -> {
                 val bits = runCatching {
                     (privateKey as? java.security.interfaces.ECPrivateKey)?.params?.curve?.field?.fieldSize
@@ -219,7 +234,7 @@ object KeyboxParser {
             "RSA" -> "SHA256withRSA"
             else -> return null
         }
-        return runCatching {
+        return try {
             val probe = "kitsunebox-keybox-pairing-probe".toByteArray()
             val signer = java.security.Signature.getInstance(signatureAlgorithm)
             signer.initSign(privateKey)
@@ -229,7 +244,91 @@ object KeyboxParser {
             verifier.initVerify(cert.publicKey)
             verifier.update(probe)
             verifier.verify(signature)
-        }.getOrNull()
+        } catch (t: Throwable) {
+            // Within the same key family a signing/verification exception usually means a mismatched key
+            // (different curve, key length, etc.); do not treat it as "unverifiable" or a bad keybox would pass.
+            DiagLog.warn("keybox", tr("Private key / certificate pairing check failed: {0}: {1}", t.javaClass.simpleName, t.message))
+            false
+        }
+    }
+
+    /**
+     * Extracts the private key DER: supports PKCS#8 (`BEGIN PRIVATE KEY`) and SEC1 (`BEGIN EC PRIVATE KEY`).
+     * Wrapping SEC1 as PKCS#8 lets the same KeyFactory path verify the pairing.
+     */
+    private fun privateKeyDer(pem: String): ByteArray? {
+        val compact = pem.filterNot { it.isWhitespace() }
+        val isSec1 = compact.contains("BEGINECPRIVATEKEY")
+        val marker = if (isSec1) "ECPRIVATEKEY" else "PRIVATEKEY"
+        val wrapped = compact.contains("BEGIN$marker") && compact.contains("END$marker")
+        val body = if (wrapped) {
+            compact.substringAfter("BEGIN$marker").substringBefore("END$marker")
+        } else {
+            compact
+        }.filter { it.isLetterOrDigit() || it == '+' || it == '/' || it == '=' }
+        if (body.length < 32) return null
+        val der = runCatching { android.util.Base64.decode(body, android.util.Base64.DEFAULT) }.getOrNull() ?: return null
+        return if (isSec1) wrapSec1AsPkcs8(der) else der
+    }
+
+    /**
+     * SEC1 ECPrivateKey cannot be handed directly to PKCS8EncodedKeySpec: wrap it as
+     * `SEQUENCE { INTEGER 0, SEQUENCE { id-ecPublicKey OID, curve OID }, OCTET STRING(sec1) }` per RFC 5958.
+     * The curve OID comes from SEC1's [0] parameters; null when the curve parameters are missing.
+     */
+    private fun wrapSec1AsPkcs8(sec1: ByteArray): ByteArray? {
+        if (sec1.size < 8 || (sec1[0].toInt() and 0xFF) != 0x30) return null
+        val (seqLen, seqOffset) = derLength(sec1, 1) ?: return null
+        val seqEnd = seqOffset + seqLen
+        if (seqEnd > sec1.size) return null
+        var pos = seqOffset
+        var oidTlv: ByteArray? = null
+        val innerBody = java.io.ByteArrayOutputStream()
+        while (pos < seqEnd) {
+            val tag = sec1[pos].toInt() and 0xFF
+            val (len, contentStart) = derLength(sec1, pos + 1) ?: return null
+            val contentEnd = contentStart + len
+            if (contentEnd > seqEnd) return null
+            if (tag == 0xA0) {
+                val inner = sec1.copyOfRange(contentStart, contentEnd)
+                if (inner.isNotEmpty() && (inner[0].toInt() and 0xFF) == 0x06) oidTlv = inner
+            } else {
+                innerBody.write(sec1, pos, contentEnd - pos)
+            }
+            pos = contentEnd
+        }
+        val curveOid = oidTlv ?: return null
+        val ecPublicKeyOid = byteArrayOf(0x06, 0x07, 0x2A, 0x86.toByte(), 0x48, 0xCE.toByte(), 0x3D, 0x02, 0x01)
+        val algorithm = derTlv(0x30, ecPublicKeyOid + curveOid)
+        val version = byteArrayOf(0x02, 0x01, 0x00)
+        val innerSec1 = derTlv(0x30, innerBody.toByteArray())
+        val octet = derTlv(0x04, innerSec1)
+        return derTlv(0x30, version + algorithm + octet)
+    }
+
+    /** Reads a DER length field: returns (content length, content start offset). */
+    private fun derLength(data: ByteArray, offset: Int): Pair<Int, Int>? {
+        if (offset >= data.size) return null
+        val first = data[offset].toInt() and 0xFF
+        if (first < 0x80) return first to offset + 1
+        val count = first and 0x7F
+        if (count == 0 || count > 4 || offset + 1 + count > data.size) return null
+        var len = 0L
+        for (i in 0 until count) {
+            len = (len shl 8) or (data[offset + 1 + i].toInt() and 0xFF).toLong()
+        }
+        if (len < 0 || len > Int.MAX_VALUE) return null
+        return len.toInt() to (offset + 1 + count)
+    }
+
+    private fun derTlv(tag: Int, content: ByteArray): ByteArray {
+        val len = content.size
+        val header = when {
+            len < 0x80 -> byteArrayOf(tag.toByte(), len.toByte())
+            len < 0x100 -> byteArrayOf(tag.toByte(), 0x81.toByte(), len.toByte())
+            else -> byteArrayOf(tag.toByte(), 0x82.toByte(), (len shr 8).toByte(), (len and 0xFF).toByte())
+        }
+        return header + content
     }
 
     /** Extracts the base64 body from a PEM block (or bare base64); null when too short to be a key/cert. */
@@ -244,12 +343,14 @@ object KeyboxParser {
         return runCatching { android.util.Base64.decode(body, android.util.Base64.DEFAULT) }.getOrNull()
     }
 
+    private data class CertValidity(val issuedAt: Long, val expiresAt: Long)
+
     /**
      * The <Certificate> in keybox.xml usually appears in one of two forms: a full PEM (with BEGIN/END headers) or bare base64 (no headers),
      * and it may also be split by XML line breaks / indentation. Recognising only PEM would make parsing fail, causing "earliest expiry" to
      * occasionally show as unknown, so here whitespace is stripped and the result is base64-decoded, then handed to X509 for parsing; only a failure returns null.
      */
-    private fun parseCertificate(pem: String): Long? = try {
+    private fun parseCertificate(pem: String): CertValidity? = try {
         val compact = pem.filterNot { it.isWhitespace() }
         val body = if (compact.contains("BEGINCERTIFICATE")) {
             compact.substringAfter("BEGINCERTIFICATE").substringBefore("ENDCERTIFICATE")
@@ -262,7 +363,7 @@ object KeyboxParser {
             val der = android.util.Base64.decode(body, android.util.Base64.DEFAULT)
             val certificate = CertificateFactory.getInstance("X.509")
                 .generateCertificate(ByteArrayInputStream(der)) as X509Certificate
-            certificate.notAfter.time
+            CertValidity(certificate.notBefore.time, certificate.notAfter.time)
         }
     } catch (_: Throwable) {
         null

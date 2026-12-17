@@ -8,22 +8,28 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.minosuko.kitsunebox.AppState
 import com.minosuko.kitsunebox.AppViewModel
+import com.minosuko.kitsunebox.i18n.tr
+import ui.feice.mochi.basic.MochiActivityIndicator
+import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiIconButton
 import ui.feice.mochi.basic.Text
-import ui.feice.mochi.icons.MochiIonicon
+import ui.feice.mochi.icons.MochiLucideIcon
 import ui.feice.mochi.list.MochiListButton
 import ui.feice.mochi.list.MochiListRow
+import ui.feice.mochi.list.MochiListStatusChip
 import ui.feice.mochi.list.mochiListSection
 import ui.feice.mochi.navigation.MochiLazyCompactTitleScaffold
-import com.minosuko.kitsunebox.i18n.tr
-import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.theme.MochiTheme
 
 @Composable
@@ -47,63 +53,182 @@ fun ModuleScreen(
         showToast(label)
     }
 
+    LaunchedEffect(Unit) {
+        // Refresh the runtime state when the page opens without a cached result.
+        if (state.moduleLoad == null && !state.moduleLoadChecking) viewModel.checkModuleLoad()
+    }
+
     val module = state.scan?.module
     val omk = state.scan?.omk
-    val omkRunning = state.scan?.omkRunning == true
     val meta = state.currentMeta
     val candidates = state.scan?.candidates.orEmpty()
+    val load = state.moduleLoad
     val backupCount = state.backups?.entries?.size
+
+    val tsInstalled = load?.tsInstalled ?: (module?.installed == true)
+    val omkInstalled = load?.omkInstalled ?: (omk != null)
+    val tsName = load?.tsName?.takeIf { it.isNotBlank() }
+        ?: module?.moduleName?.takeIf { it.isNotBlank() }
+        ?: "Tricky Store"
 
     // Low-alpha transparent cards: this tab's groups let the wallpaper / page background read
     // through much more strongly than the standard fill.
     val glassColors = glassListColorsLowAlpha()
-MochiLazyCompactTitleScaffold(
-        // Title follows the recognized backend so an OMK-only install is not mislabeled.
+    MochiLazyCompactTitleScaffold(
+        // Title follows the recognized backend so an OMK-only or TEESimulator install is not mislabeled.
         title = when {
-            module?.installed == true && omk != null -> "TS + OMK"
-            module?.installed == true -> "Tricky Store"
-            omk != null -> "Oh My Keymint"
+            tsInstalled && omkInstalled -> "$tsName + OMK"
+            tsInstalled -> tsName
+            omkInstalled -> "Oh My Keymint"
             else -> tr("Not recognized")
         },
         subtitle = tr("Module and current keybox"),
         navigationIcon = navigationIcon,
     ) {
-        mochiListSection(colors = glassColors,
+        mochiListSection(
+            colors = glassColors,
             key = "module",
             header = tr("Module"),
-            footer = if (module?.installed == true || omk != null) null else tr("No module directory found; confirm it was flashed and the device rebooted."),
+            footer = if (tsInstalled || omkInstalled) null else tr("No module directory found; confirm it was flashed and the device rebooted."),
         ) {
             row(key = "state") {
+                val scheme = MochiTheme.colorScheme
+                val checking = state.moduleLoadChecking && load == null
+                val running = load?.tsRunning == true || load?.omkRunning == true
                 MochiListRow(
-                    title = "Tricky Store",
-                    subtitle = module?.moduleName ?: module?.installDir,
+                    title = tr("Module status"),
+                    subtitle = when {
+                        checking -> tr("Checking module runtime state…")
+                        load == null -> tr("Not checked yet · tap rescan")
+                        else -> load.detail
+                    },
                     value = when {
-                        state.scanning -> tr("Scanning")
-                        module?.installed == true -> module.version?.takeIf { it.isNotBlank() } ?: tr("Installed")
-                        state.scan == null -> "-"
-                        else -> tr("Not installed")
+                        checking -> tr("Checking")
+                        load == null -> "—"
+                        load.tsRunning && load.omkRunning -> "$tsName + OMK"
+                        load.tsRunning -> tsName
+                        load.omkRunning -> "Oh My Keymint"
+                        !load.tsInstalled && !load.omkInstalled -> tr("Not installed")
+                        !(load.tsEnabled || (load.omkInstalled && load.omkEnabled)) -> tr("Disabled")
+                        else -> tr("Not running")
+                    },
+                    destructive = load?.conflict == true,
+                    status = {
+                        MochiListStatusChip(
+                            text = when {
+                                checking -> tr("Checking")
+                                load == null -> tr("Not checked")
+                                else -> load.headline
+                            },
+                            containerColor = when {
+                                checking || load == null -> scheme.surfaceVariant
+                                load.conflict -> scheme.errorContainer
+                                running -> scheme.primaryContainer
+                                else -> scheme.surfaceVariant
+                            },
+                            contentColor = when {
+                                checking || load == null -> scheme.onSurfaceVariant
+                                load.conflict -> scheme.onErrorContainer
+                                running -> scheme.onPrimaryContainer
+                                else -> scheme.onSurfaceVariant
+                            },
+                        )
                     },
                 )
             }
-            // OMK's ownership and daemon model differ, so show it as its own row.
-            if (omk != null) {
+            if (load?.conflict == true) {
+                row(key = "conflict") {
+                    MochiListRow(
+                        title = tr("Running conflict"),
+                        subtitle = load.detail,
+                        destructive = true,
+                        leading = { MochiLucideIcon("circle-exclamation-point") },
+                    )
+                }
+            }
+            if (load?.pendingReboot == true) {
+                row(key = "pending-reboot") {
+                    MochiListRow(
+                        title = tr("Reboot required to apply module update"),
+                        subtitle = tr("Pending update: {0}", load.pendingModules.joinToString(", ")),
+                        value = tr("Pending reboot"),
+                        leading = { MochiLucideIcon("rotate-cw") },
+                    )
+                }
+            }
+            row(key = "ts") {
+                val installed = load?.tsInstalled ?: (module?.installed == true)
+                val enabled = load?.tsEnabled ?: true
+                val running = load?.tsRunning ?: false
+                val version = load?.tsVersion ?: module?.version
+                MochiListRow(
+                    title = tsName,
+                    subtitle = when {
+                        !installed -> if (load?.tsResidualConfig == true) {
+                            tr("Not installed; leftover config directory exists")
+                        } else {
+                            tr("Module not installed")
+                        }
+                        !enabled -> tr("Disabled by disable / remove flag")
+                        else -> versionLabel(version) ?: module?.moduleName ?: tr("Installed")
+                    },
+                    value = when {
+                        running -> tr("Running")
+                        !installed -> tr("Not installed")
+                        !enabled -> tr("Disabled")
+                        else -> tr("Not running")
+                    },
+                    destructive = running && load?.conflict == true,
+                )
+            }
+            if (omkInstalled || load != null) {
                 row(key = "omk") {
+                    val enabled = load?.omkEnabled ?: true
+                    val running = load?.omkRunning ?: (state.scan?.omkRunning == true)
+                    val version = load?.omkVersion ?: omk?.version
                     MochiListRow(
                         title = "Oh My Keymint",
                         subtitle = when {
-                            omkRunning -> tr("daemon running · its keybox takes precedence")
-                            else -> tr("installed, daemon not running")
+                            !omkInstalled -> tr("Module not installed")
+                            !enabled -> tr("Disabled by disable / remove flag")
+                            running -> tr("Daemon running; its keybox takes precedence")
+                            else -> tr("Installed, daemon not running")
                         },
-                         value = omk.version?.takeIf { it.isNotBlank() } ?: tr("Unknown"),
+                        value = when {
+                            running -> tr("Running")
+                            !omkInstalled -> tr("Not installed")
+                            !enabled -> tr("Disabled")
+                            else -> tr("Not running")
+                        },
+                        destructive = running && load?.conflict == true,
                     )
                 }
             }
             row(key = "rescan") {
-                MochiListButton(tr("Rescan module"), onClick = { viewModel.rescan() }, colors = glassColors)
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    val busy = state.scanning || state.moduleLoadChecking
+                    MochiButton(
+                        onClick = { viewModel.rescan() },
+                        style = MochiButtonStyle.Tonal,
+                        enabled = !busy,
+                    ) {
+                        if (busy) {
+                            MochiActivityIndicator(size = 18.dp)
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Text(if (busy) tr("Checking…") else tr("Rescan module"))
+                    }
+                }
             }
         }
 
-        mochiListSection(colors = glassColors, 
+        mochiListSection(
+            colors = glassColors,
             key = "backups",
             header = tr("Backup"),
             footer = tr(".bak files left by keybox replacement; preview, restore, or clean them up."),
@@ -120,13 +245,14 @@ MochiLazyCompactTitleScaffold(
                     },
                     value = backupCount?.let { "$it" } ?: tr("View"),
                     chevron = true,
-                    leading = { MochiIonicon("archive") },
+                    leading = { MochiLucideIcon("archive") },
                     onClick = onOpenBackups,
                 )
             }
         }
 
-        mochiListSection(colors = glassColors, 
+        mochiListSection(
+            colors = glassColors,
             key = "target",
             header = tr("Target"),
             footer = tr("All downloads are written to this path, with an automatic backup before replacement."),
@@ -143,13 +269,18 @@ MochiLazyCompactTitleScaffold(
             row(key = "candidates") {
                 MochiListRow(
                     title = tr("Candidate paths"),
-                    subtitle = if (candidates.isEmpty()) tr("No existing file found") else candidates.joinToString("\n") { it.path },
+                    subtitle = if (candidates.isEmpty()) {
+                        tr("No existing file found")
+                    } else {
+                        candidates.first().path
+                    },
                     value = tr("{0} items", candidates.size),
                 )
             }
         }
 
-        mochiListSection(colors = glassColors, 
+        mochiListSection(
+            colors = glassColors,
             key = "current",
             header = tr("Current keybox"),
             footer = if (meta?.valid == false) tr("The current file structure is incomplete; consider switching to a valid keybox.") else null,
@@ -172,7 +303,7 @@ MochiLazyCompactTitleScaffold(
                                 onClick = { copyValue(meta.deviceId.orEmpty(), tr("DeviceID copied")) },
                                 style = MochiButtonStyle.Tonal,
                                 size = 36.dp,
-                            ) { MochiIonicon("copy", contentDescription = tr("Copy DeviceID")) }
+                            ) { MochiLucideIcon("copy", contentDescription = tr("Copy DeviceID")) }
                         },
                     )
                 }
@@ -190,28 +321,24 @@ MochiLazyCompactTitleScaffold(
                     MochiListRow(tr("File size"), value = formatBytes(meta.size.toLong()))
                 }
                 row(key = "sha") {
-                    // MochiListRow's subtitle is a single-line ellipsis, so a 64-bit hash would be truncated; a wrap-capable monospace text is used here instead.
-                    androidx.compose.foundation.layout.Column(
-                        androidx.compose.ui.Modifier
+                    // MochiListRow's subtitle is a single-line ellipsis, so a 64-char hash would be truncated; a wrap-capable monospace text is used here instead.
+                    Column(
+                        Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 18.dp, vertical = 12.dp),
                     ) {
-                        androidx.compose.foundation.layout.Row(
-                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                        ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("SHA-256", style = MochiTheme.textStyles.bodyLarge)
-                            androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
+                            Spacer(Modifier.weight(1f))
                             MochiIconButton(
                                 onClick = { copyValue(meta.sha256, tr("SHA-256 copied")) },
                                 style = MochiButtonStyle.Tonal,
                                 size = 36.dp,
-                            ) { MochiIonicon("copy", contentDescription = tr("Copy SHA-256")) }
+                            ) { MochiLucideIcon("copy", contentDescription = tr("Copy SHA-256")) }
                         }
                         Text(
                             meta.sha256,
-                            style = MochiTheme.textStyles.bodySmall.copy(
-                                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                            ),
+                            style = MochiTheme.textStyles.bodySmall.copy(fontFamily = FontFamily.Monospace),
                             color = MochiTheme.colorScheme.onSurfaceVariant,
                             softWrap = true,
                             modifier = Modifier.padding(top = 6.dp),

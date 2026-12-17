@@ -48,7 +48,7 @@ import ui.feice.mochi.basic.MochiDialogAction
 import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.basic.MochiIconButton
 import ui.feice.mochi.basic.Text
-import ui.feice.mochi.icons.MochiIonicon
+import ui.feice.mochi.icons.MochiLucideIcon
 import ui.feice.mochi.list.MochiListRow
 import ui.feice.mochi.list.mochiListSection
 import ui.feice.mochi.navigation.LocalMochiBottomBarInset
@@ -113,13 +113,13 @@ MochiLazyCompactTitleScaffold(
                         animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing)),
                         label = "attest-angle",
                     )
-                    MochiIonicon(
-                        "refresh",
+                    MochiLucideIcon(
+                        "rotate-cw",
                         contentDescription = tr("Check again"),
                         modifier = Modifier.rotate(angle),
                     )
                 } else {
-                    MochiIonicon("refresh", contentDescription = tr("Check again"))
+                    MochiLucideIcon("rotate-cw", contentDescription = tr("Check again"))
                 }
             }
         },
@@ -128,7 +128,7 @@ MochiLazyCompactTitleScaffold(
             // On refresh the top of the page clearly shows "checking", even though the previous result is still kept below.
             item(key = "running") {
                 KitsuneStatusCard(
-                    icon = "sync",
+                    icon = "refresh-cw",
                     title = tr("Checking"),
                     summary = tr("Generating a one-time key and validating the certificate chain. Please wait…"),
                     container = scheme.surfaceContainer,
@@ -139,7 +139,7 @@ MochiLazyCompactTitleScaffold(
         } else if (result == null) {
             item(key = "idle") {
                 KitsuneStatusCard(
-                    icon = "shield-checkmark",
+                    icon = "shield-check",
                     title = tr("Not checked"),
                     summary = tr("Tap the refresh button in the top right, or go to Home and tap \"Check\" to start."),
                     container = scheme.surfaceContainer,
@@ -154,10 +154,10 @@ MochiLazyCompactTitleScaffold(
                 val tone = gradeTone(result, scheme)
                 KitsuneStatusCard(
                     icon = when (result.rootKind) {
-                        RootKind.GOOGLE, RootKind.GOOGLE_RKP -> "shield-checkmark"
-                        RootKind.AOSP -> "warning"
-                        RootKind.KNOX, RootKind.OEM -> "alert-circle"
-                        else -> "alert-circle"
+                        RootKind.GOOGLE, RootKind.GOOGLE_RKP -> "shield-check"
+                        RootKind.AOSP -> "triangle-exclamation-point"
+                        RootKind.KNOX, RootKind.OEM -> "circle-exclamation-point"
+                        else -> "circle-exclamation-point"
                     },
                     title = result.grade,
                     summary = result.gradeSummary,
@@ -175,7 +175,7 @@ MochiLazyCompactTitleScaffold(
                 }
                 KitsuneStatusCard(
                     icon = when (result.bootTone) {
-                        BootTone.SAFE -> "lock-closed"
+                        BootTone.SAFE -> "lock"
                         BootTone.WARN -> "lock-open"
                         BootTone.NEUTRAL -> "lock-open"
                     },
@@ -193,7 +193,7 @@ MochiLazyCompactTitleScaffold(
                             title = tr("Cannot be confirmed as a valid key"),
                             subtitle = result.error,
                             destructive = true,
-                            leading = { MochiIonicon("alert-circle") },
+                            leading = { MochiLucideIcon("circle-exclamation-point") },
                         )
                     }
                 }
@@ -307,8 +307,8 @@ MochiLazyCompactTitleScaffold(
                                     style = MochiButtonStyle.Tonal,
                                     size = 36.dp,
                                 ) {
-                                    MochiIonicon(
-                                        if (state.revocationUpdating) "close" else "refresh",
+                                    MochiLucideIcon(
+                                        if (state.revocationUpdating) "x" else "rotate-cw",
                                         contentDescription = if (state.revocationUpdating) tr("Cancel fetch") else tr("Fetch latest revocation list"),
                                     )
                                 }
@@ -364,7 +364,7 @@ MochiLazyCompactTitleScaffold(
                     subtitle = KEY_ATTESTATION_PROJECT,
                     value = tr("Open"),
                     chevron = true,
-                    leading = { MochiIonicon("logo-github") },
+                    leading = { MochiLucideIcon("git-branch") },
                     onClick = {
                         runCatching {
                             context.startActivity(
@@ -433,7 +433,7 @@ private fun KitsuneStatusCard(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        MochiIonicon(icon, tint = content, modifier = Modifier.size(28.dp))
+        MochiLucideIcon(icon, tint = content, modifier = Modifier.size(28.dp))
         Column(Modifier.weight(1f)) {
             Text(title, style = MochiTheme.textStyles.titleMedium, color = content)
             if (!summary.isNullOrBlank()) {

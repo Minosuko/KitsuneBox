@@ -47,6 +47,13 @@ import com.minosuko.kitsunebox.core.AttestationResult
 import com.minosuko.kitsunebox.core.RootChecker
 import com.minosuko.kitsunebox.core.RootInfo
 import com.minosuko.kitsunebox.core.InstalledModule
+import com.minosuko.kitsunebox.core.PifConfig
+import com.minosuko.kitsunebox.core.PifConfigEditor
+import com.minosuko.kitsunebox.core.PifFormat
+import com.minosuko.kitsunebox.core.PifInstaller
+import com.minosuko.kitsunebox.core.PifScan
+import com.minosuko.kitsunebox.core.PifScanner
+import com.minosuko.kitsunebox.core.PifWriteResult
 import com.minosuko.kitsunebox.core.Shell
 import com.minosuko.kitsunebox.core.shQuote
 import com.minosuko.kitsunebox.core.TrickyStoreScan
@@ -58,7 +65,12 @@ import com.minosuko.kitsunebox.data.DownloadCancelledException
 import com.minosuko.kitsunebox.data.Http
 import com.minosuko.kitsunebox.data.InstallPreview
 import com.minosuko.kitsunebox.data.KeyboxItem
+import com.minosuko.kitsunebox.data.GooglePifBuild
 import com.minosuko.kitsunebox.data.KeyboxRepository
+import com.minosuko.kitsunebox.data.PifChannel
+import com.minosuko.kitsunebox.data.PifGoogle
+import com.minosuko.kitsunebox.data.PifGoogleCache
+import com.minosuko.kitsunebox.data.PixelDevice
 import com.minosuko.kitsunebox.data.SettingsStore
 import com.minosuko.kitsunebox.data.SourceResult
 import com.minosuko.kitsunebox.BuildConfig
@@ -198,6 +210,55 @@ data class KeyboxUpdateUi(
     val lastResult: String? = null,
 )
 
+/** Device/channel picker that fetches Pixel fingerprints directly from Google (with a disk cache). */
+data class PifGoogleUi(
+    val devices: List<PixelDevice> = emptyList(),
+    val devicesLoading: Boolean = false,
+    val devicesLoaded: Boolean = false,
+    val devicesError: String? = null,
+    val devicesFetchedAt: Long = 0L,
+    val selectedDevice: String? = null,
+    val channel: PifChannel = PifChannel.RELEASE,
+    val fetching: Boolean = false,
+    val result: GooglePifBuild? = null,
+    val resultFetchedAt: Long = 0L,
+    val resultFromCache: Boolean = false,
+    /** True while the fetched build is waiting for the user to preview/confirm before applying. */
+    val previewPending: Boolean = false,
+    val error: String? = null,
+    /** True while the Custom fingerprint editor is shown in the Fingerprint subtab. */
+    val customSelected: Boolean = false,
+)
+
+/** State of the Play Integrity Fix page. */
+data class PifUi(
+    val scan: PifScan? = null,
+    val scanning: Boolean = false,
+    /** The file currently being edited; null until a config is opened. */
+    val config: PifConfig? = null,
+    val loading: Boolean = false,
+    val saving: Boolean = false,
+    val error: String? = null,
+    /** Unsaved edits, keyed by config key. */
+    val draft: Map<String, String> = emptyMap(),
+    /** Pending validation message for the security patch field. */
+    val dateError: String? = null,
+    /** Last save result, shown as a banner until the page reloads. */
+    val lastSaved: PifWriteResult? = null,
+    /** PIF config path the user chose to edit; null uses the module's active file. */
+    val selectedPath: String? = null,
+    /** Google fingerprint picker state. */
+    val google: PifGoogleUi = PifGoogleUi(),
+) {
+    /** The value to show for [key]: the unsaved edit, else the file's value. */
+    fun valueOf(key: String): String = draft[key] ?: config?.value(key).orEmpty()
+
+    fun toggleOf(key: String): Boolean? =
+        draft[key]?.let { PifConfigEditor.parseToggle(it) } ?: config?.toggle(key)
+
+    val dirty: Boolean get() = draft.isNotEmpty()
+}
+
 data class AppState(
     val rootChecking: Boolean = true,
     val root: RootInfo? = null,
@@ -205,6 +266,8 @@ data class AppState(
     val scan: TrickyStoreScan? = null,
     val targetPath: String? = null,
     val currentMeta: KeyboxMeta? = null,
+    /** Reading/parsing the current keybox.xml: shown as a skeleton on Home instead of flashing "not read". */
+    val keyboxLoading: Boolean = false,
     val currentError: String? = null,
     val sources: List<SourceResult> = emptyList(),
     val keysLoading: Boolean = false,
@@ -244,6 +307,8 @@ data class AppState(
     val appUpdate: AppUpdateUi = AppUpdateUi(),
     val developer: DeveloperSettings = DeveloperSettings(),
     val keyboxUpdate: KeyboxUpdateUi = KeyboxUpdateUi(),
+    /** Play Integrity Fix management (module detection + pif.prop / pif.json editing). */
+    val pif: PifUi = PifUi(),
     /** Live install log (Magisk / KernelSU / APatch style), appended by the module installer. */
     val installLog: List<com.minosuko.kitsunebox.core.ModuleInstaller.LogLine> = emptyList(),
     /** Whether a module install is running (drives the install-log screen's busy state). */
@@ -274,9 +339,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Bytes downloaded during the preview stage live only here; never written to disk or logged. */
     private var pendingBytes: ByteArray? = null
-
-    /** SHA-256 of the last successful write, used as a reference for the module-load check. */
-    private var lastWrittenSha: String? = null
 
     init {
         // "Awaiting reboot" markers are only valid for the boot session they were recorded in. If the
@@ -368,9 +430,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         loadModuleUpdates()
         // Keybox auto-update: once per TTL while enabled, after Root is confirmed.
         maybeAutoUpdateKeybox()
+        // Detect Play Integrity Fix on the same refresh so its Home card is populated on launch.
+        refreshPifConfig()
     }
 
     fun rescan() {
+        // Single-flight: a scan already running (or the module-load check it triggers) makes an
+        // extra pull-to-refresh a no-op instead of stacking parallel su sessions.
+        if (_state.value.scanning || _state.value.moduleLoadChecking) return
         viewModelScope.launch { scanModule(_state.value.root?.granted == true) }
     }
 
@@ -477,52 +544,686 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     scan = empty,
                     scanning = false,
+                    keyboxLoading = false,
                     targetPath = saved ?: empty.defaultTarget,
                     currentMeta = null,
                 )
             }
             return
         }
-        _state.update { it.copy(scanning = true) }
+        if (_state.value.scanning) return
+        _state.update { it.copy(scanning = true, keyboxLoading = true) }
         val scan = TrickyStoreScanner.scan()
+        // When a target was chosen (savedTarget non-null) use it; otherwise fall back to the scan's
+        // recommended default -- do not reuse a stale _state targetPath, because the OMK daemon may
+        // have started/stopped since the last scan and the recommended target changed.
         val saved = _settings.value.savedTarget
-        val target = saved
-            ?: _state.value.targetPath
-            ?: scan.defaultTarget
+        val target = saved ?: scan.defaultTarget
         _state.update {
             it.copy(
                 scan = scan,
-                scanning = false,
                 targetPath = target,
             )
         }
-        loadCurrentKeybox(target)
+        try {
+            loadCurrentKeybox(target)
+            checkModuleLoad()
+        } finally {
+            _state.update { it.copy(scanning = false) }
+        }
     }
 
     private suspend fun loadCurrentKeybox(path: String) {
-        // sensitive: cat returns the whole keybox (secret content); keep it out of the log echo.
-        val result = Shell.su("cat ${quotePath(path)}", sensitive = true)
-        if (!result.ok) {
-            _state.update { it.copy(currentMeta = null, currentError = tr("Read failed: {0}", result.brief())) }
+        _state.update { it.copy(keyboxLoading = true) }
+        try {
+            // Read through base64: `cat` through String(UTF-8) replaces invalid UTF-8 bytes with
+            // U+FFFD and would change the SHA-256 of a valid non-UTF-8 file.
+            // sensitive: the output is the whole keybox (with private key); do not log the body.
+            val result = Shell.su("base64 ${quotePath(path)} 2>/dev/null | tr -d '\\n'", sensitive = true)
+            if (!result.ok || result.truncated) {
+                val reason = if (result.truncated) tr("Output was truncated") else result.brief()
+                _state.update { it.copy(currentMeta = null, currentError = tr("Read failed: {0}", reason)) }
+                return
+            }
+            if (result.out.isBlank()) {
+                _state.update { it.copy(currentMeta = null, currentError = tr("File is empty or does not exist")) }
+                return
+            }
+            // Decode + parse (including the key/cert pairing probe) on IO, not the main thread.
+            val meta = withContext(Dispatchers.IO) {
+                val bytes = runCatching {
+                    android.util.Base64.decode(result.out.trim(), android.util.Base64.DEFAULT)
+                }.getOrNull()
+                if (bytes == null || bytes.isEmpty()) null else KeyboxParser.parse(bytes)
+            }
+            if (meta == null) {
+                _state.update {
+                    it.copy(
+                        currentMeta = null,
+                        currentError = tr("Cannot decode the file content: not valid base64 text"),
+                    )
+                }
+                return
+            }
+            _state.update { it.copy(currentMeta = meta, currentError = meta.error) }
+        } finally {
+            _state.update { it.copy(keyboxLoading = false) }
+        }
+    }
+
+    // ---------------------------------------------------------------- Play Integrity Fix
+
+    /** Scans for PIF modules and the config file each flavour reads. */
+    fun refreshPifConfig() {
+        if (_state.value.pif.scanning) return
+        viewModelScope.launch {
+            _state.update { it.copy(pif = it.pif.copy(scanning = true, error = null)) }
+            if (_state.value.root?.granted != true) {
+                _state.update {
+                    it.copy(
+                        pif = it.pif.copy(
+                            scanning = false,
+                            scan = null,
+                            error = tr("Root permission not granted; cannot read /data/adb"),
+                        ),
+                    )
+                }
+                return@launch
+            }
+            val scan = PifScanner.scan()
+            _state.update { it.copy(pif = it.pif.copy(scan = scan, scanning = false)) }
+            // Keep the file the user is editing (and any unsaved edits) across a rescan; only pick
+            // a file when the editor is empty or the current one no longer exists on the device.
+            val current = _state.value.pif.config?.path
+            if (_state.value.pif.dirty && current != null) return@launch
+            val stillPresent = current != null && scan.files.any { it.path == current }
+            val path = when {
+                stillPresent -> current
+                else -> scan.activePath ?: scan.recommendedPath
+            }
+            if (path != null && path != current) loadPifConfig(path)
+        }
+    }
+
+    /** Loads [path] into the editor; a missing file starts from a template at that path. */
+    fun loadPifConfig(path: String) {
+        if (!PifScanner.isAllowedPath(path)) {
+            _state.update { it.copy(pif = it.pif.copy(error = tr("Unsupported configuration path: {0}", path))) }
             return
         }
-        val bytes = result.out.toByteArray(Charsets.UTF_8)
-        if (bytes.isEmpty()) {
-            _state.update { it.copy(currentMeta = null, currentError = tr("File is empty or does not exist")) }
+        viewModelScope.launch {
+            _state.update { it.copy(pif = it.pif.copy(loading = true, error = null, selectedPath = path)) }
+            val read = Shell.su("cat ${shQuote(path)}", sensitive = true)
+            // A config the module does not ship yet starts from a template at the same path, so the
+            // editor still shows the keys PIF reads; saving creates the file.
+            val text = if (read.ok && read.out.isNotBlank()) read.out else PifConfigEditor.template(PifScanner.formatOf(path))
+            val format = PifScanner.formatOf(path)
+            val config = withContext(Dispatchers.IO) { PifConfigEditor.parse(path, text, format) }
+            _state.update {
+                it.copy(
+                    pif = it.pif.copy(
+                        config = config,
+                        loading = false,
+                        draft = emptyMap(),
+                        dateError = null,
+                        lastSaved = null,
+                        error = null,
+                        google = it.pif.google.copy(result = null, resultFromCache = false, customSelected = false, error = null),
+                    ),
+                )
+            }
+        }
+    }
+
+    private var pifGoogleCache: PifGoogleCache? = null
+
+    private fun pifCache(): PifGoogleCache =
+        pifGoogleCache ?: PifGoogleCache(getApplication()).also { pifGoogleCache = it }
+
+    /** Loads the Pixel device list from cache first, then refreshes it from Google when stale. */
+    fun loadPifGoogleDevices(force: Boolean = false) {
+        val current = _state.value.pif.google
+        if (current.devicesLoading) return
+        val cache = pifCache()
+        val now = System.currentTimeMillis()
+        val cached = cache.loadDevices()
+        if (cached != null) {
+            _state.update { state ->
+                val google = state.pif.google
+                if (google.devicesLoaded && !force) return@update state
+                val own = android.os.Build.DEVICE
+                val selected = google.selectedDevice?.takeIf { s -> cached.devices.any { it.codename == s } }
+                    ?: cached.devices.firstOrNull { it.codename == own }?.codename
+                    ?: cached.devices.firstOrNull()?.codename
+                state.copy(
+                    pif = state.pif.copy(
+                        google = google.copy(
+                            devices = cached.devices,
+                            devicesLoaded = true,
+                            devicesFetchedAt = cached.fetchedAt,
+                            selectedDevice = selected,
+                        ),
+                    ),
+                )
+            }
+        }
+        val fresh = cached != null && now - cached.fetchedAt <= PifGoogleCache.DEVICES_TTL_MS
+        if (!force && fresh) return
+        viewModelScope.launch {
+            _state.update {
+                it.copy(pif = it.pif.copy(google = it.pif.google.copy(devicesLoading = true, devicesError = null)))
+            }
+            val result = runCatching { PifGoogle.fetchDevices() }
+            result.onSuccess { devices ->
+                val fetchedAt = System.currentTimeMillis()
+                cache.saveDevices(devices, fetchedAt)
+                val own = android.os.Build.DEVICE
+                val previous = _state.value.pif.google.selectedDevice
+                    ?.takeIf { selected -> devices.any { it.codename == selected } }
+                val selected = previous
+                    ?: devices.firstOrNull { it.codename == own }?.codename
+                    ?: devices.firstOrNull()?.codename
+                _state.update {
+                    it.copy(
+                        pif = it.pif.copy(
+                            google = it.pif.google.copy(
+                                devices = devices,
+                                devicesLoading = false,
+                                devicesLoaded = true,
+                                devicesFetchedAt = fetchedAt,
+                                devicesError = null,
+                                selectedDevice = selected,
+                            ),
+                        ),
+                    )
+                }
+            }.onFailure { error ->
+                _state.update {
+                    it.copy(
+                        pif = it.pif.copy(
+                            google = it.pif.google.copy(
+                                devicesLoading = false,
+                                devicesError = tr("Failed to fetch from Google: {0}", fetchErrorText(error)),
+                            ),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectPifGoogleDevice(codename: String) {
+        _state.update { state ->
+            val google = state.pif.google
+            if (google.selectedDevice == codename) return@update state
+            state.copy(
+                pif = state.pif.copy(
+                    google = google.copy(
+                        selectedDevice = codename,
+                        customSelected = false,
+                        result = null,
+                        resultFetchedAt = 0L,
+                        resultFromCache = false,
+                        previewPending = false,
+                        error = null,
+                    ),
+                ),
+            )
+        }
+    }
+
+    fun selectPifGoogleChannel(channel: PifChannel) {
+        _state.update {
+            it.copy(
+                pif = it.pif.copy(
+                    google = it.pif.google.copy(
+                        channel = channel,
+                        customSelected = false,
+                        result = null,
+                        resultFetchedAt = 0L,
+                        resultFromCache = false,
+                        previewPending = false,
+                        error = null,
+                    ),
+                ),
+            )
+        }
+        fetchPifGoogleBuild()
+    }
+
+    fun setPifCustomSelected(selected: Boolean) {
+        _state.update {
+            it.copy(
+                pif = it.pif.copy(
+                    google = it.pif.google.copy(
+                        customSelected = selected,
+                        previewPending = if (selected) false else it.pif.google.previewPending,
+                        error = null,
+                    ),
+                ),
+            )
+        }
+    }
+
+    /**
+     * Fetches (or reuses the cached) newest build for the selected Pixel and channel from Google
+     * and fills its fields into the draft. Nothing is written to the device until [savePifConfig]
+     * runs. [force] bypasses the cache and always asks Google.
+     */
+    fun fetchPifGoogleBuild(force: Boolean = false) {
+        val google = _state.value.pif.google
+        if (google.fetching) return
+        if (_state.value.pif.config == null) {
+            _state.update {
+                it.copy(message = tr("Open a configuration file before fetching a fingerprint"))
+            }
             return
         }
-        // XML parsing (including the key/cert pairing probe) is CPU work; keep it off the main thread.
-        val meta = withContext(Dispatchers.IO) { KeyboxParser.parse(bytes) }
-        _state.update { it.copy(currentMeta = meta, currentError = meta.error) }
+        val device = google.devices.firstOrNull { it.codename == google.selectedDevice }
+        if (device == null) {
+            _state.update {
+                it.copy(pif = it.pif.copy(google = it.pif.google.copy(error = tr("Select a Pixel device first"))))
+            }
+            return
+        }
+        val channel = google.channel
+        val cache = pifCache()
+        val now = System.currentTimeMillis()
+        if (!force) {
+            val cached = cache.loadBuild(device.codename, channel)
+            if (cached != null && now - cached.fetchedAt <= PifGoogleCache.BUILD_TTL_MS) {
+                stagePifGooglePreview(cached.build, cached.fetchedAt, fromCache = true)
+                return
+            }
+        }
+        viewModelScope.launch {
+            _state.update {
+                it.copy(pif = it.pif.copy(google = it.pif.google.copy(fetching = true, error = null)))
+            }
+            val result = runCatching { PifGoogle.fetchBuild(device, channel) }
+            result.onSuccess { build ->
+                val fetchedAt = System.currentTimeMillis()
+                cache.saveBuild(build, fetchedAt)
+                stagePifGooglePreview(build, fetchedAt, fromCache = false)
+            }.onFailure { error ->
+                val cached = cache.loadBuild(device.codename, channel)
+                if (cached != null) {
+                    stagePifGooglePreview(cached.build, cached.fetchedAt, fromCache = true)
+                    _state.update {
+                        it.copy(
+                            pif = it.pif.copy(
+                                google = it.pif.google.copy(
+                                    error = tr("Could not reach Google; showing the cached fingerprint"),
+                                ),
+                            ),
+                        )
+                    }
+                } else {
+                    _state.update {
+                        it.copy(
+                            pif = it.pif.copy(
+                                google = it.pif.google.copy(
+                                    fetching = false,
+                                    error = tr("Failed to fetch from Google: {0}", fetchErrorText(error)),
+                                ),
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /** Stores a fetched build for preview without touching the draft yet. */
+    private fun stagePifGooglePreview(build: GooglePifBuild, fetchedAt: Long, fromCache: Boolean) {
+        _state.update { state ->
+            state.copy(
+                pif = state.pif.copy(
+                    google = state.pif.google.copy(
+                        fetching = false,
+                        result = build,
+                        resultFetchedAt = fetchedAt,
+                        resultFromCache = fromCache,
+                        previewPending = true,
+                        error = null,
+                    ),
+                ),
+                message = if (fromCache) tr("Fingerprint loaded from cache") else tr("Fingerprint fetched from Google"),
+            )
+        }
+    }
+
+    /** Applies the previewed Google build to the draft so it can be reviewed in the fields. */
+    fun applyPifGooglePreview() {
+        val google = _state.value.pif.google
+        val build = google.result ?: return
+        if (!google.previewPending) return
+        applyPifGoogleBuild(build, google.resultFetchedAt, google.resultFromCache)
+    }
+
+    /** Dismisses the preview without changing the draft. */
+    fun dismissPifGooglePreview() {
+        _state.update { state ->
+            state.copy(
+                pif = state.pif.copy(
+                    google = state.pif.google.copy(
+                        previewPending = false,
+                        result = null,
+                        resultFetchedAt = 0L,
+                        resultFromCache = false,
+                    ),
+                ),
+            )
+        }
+    }
+
+    private fun applyPifGoogleBuild(build: GooglePifBuild, fetchedAt: Long, fromCache: Boolean) {
+        _state.update { state ->
+            val draft = state.pif.draft.toMutableMap()
+            val original = state.pif.config
+            build.fields.forEach { (key, value) ->
+                if (value == original?.value(key).orEmpty()) draft.remove(key) else draft[key] = value
+            }
+            state.copy(
+                pif = state.pif.copy(
+                    google = state.pif.google.copy(
+                        fetching = false,
+                        result = build,
+                        resultFetchedAt = fetchedAt,
+                        resultFromCache = fromCache,
+                        previewPending = false,
+                        error = null,
+                    ),
+                    draft = draft,
+                    dateError = null,
+                    lastSaved = null,
+                ),
+                message = if (fromCache) tr("Fingerprint loaded from cache") else tr("Fingerprint fetched from Google"),
+            )
+        }
+    }
+
+    private fun fetchErrorText(error: Throwable): String =
+        error.message?.trim()?.takeIf { it.isNotEmpty() } ?: error.javaClass.simpleName
+
+    /** Records an unsaved edit; the value only reaches the device when [savePifConfig] runs. */
+    fun setPifDraft(key: String, value: String) {
+        _state.update { state ->
+            val updated = state.pif.draft.toMutableMap()
+            val original = state.pif.config?.value(key).orEmpty()
+            // A blank value differs from "no value": it means "remove this key on save", so it
+            // must stay in the draft even when the file has no such key.
+            if (value.isEmpty() && original.isEmpty()) {
+                updated.remove(key)
+            } else if (value == original) {
+                updated.remove(key)
+            } else {
+                updated[key] = value
+            }
+            state.copy(pif = state.pif.copy(draft = updated))
+        }
+    }
+
+    /** Toggles a `spoof*` switch (written as `1` / `0`, which every PIF flavour accepts). */
+    fun setPifToggle(key: String, enabled: Boolean) {
+        setPifDraft(key, if (enabled) "1" else "0")
+    }
+
+    /**
+     * Adds, updates or renames an arbitrary property in the draft. [originalKey] is the key being
+     * edited (null when adding a new custom property); a rename removes the old key on save.
+     */
+    fun putPifProp(originalKey: String?, key: String, value: String) {
+        val newKey = key.trim()
+        if (newKey.isEmpty()) return
+        val oldKey = originalKey?.trim()?.takeIf { it.isNotEmpty() }
+        _state.update { state ->
+            val config = state.pif.config
+            val updated = state.pif.draft.toMutableMap()
+            fun applyValue(name: String, newValue: String) {
+                val original = config?.value(name).orEmpty()
+                if (newValue.isEmpty() && original.isEmpty()) updated.remove(name)
+                else if (newValue == original) updated.remove(name)
+                else updated[name] = newValue
+            }
+            if (oldKey != null && oldKey != newKey) {
+                val oldOriginal = config?.value(oldKey).orEmpty()
+                if (oldOriginal.isEmpty()) updated.remove(oldKey) else updated[oldKey] = ""
+            }
+            applyValue(newKey, value)
+            state.copy(
+                pif = state.pif.copy(
+                    draft = updated,
+                    dateError = if (newKey == PifConfigEditor.SecurityPatchKey || oldKey == PifConfigEditor.SecurityPatchKey) null else state.pif.dateError,
+                ),
+            )
+        }
+    }
+
+    /**
+     * Toggles `SECURITY_PATCH`: off removes the key, on restores it with a valid date. When the
+     * prop has no date, the date is auto-selected from the fingerprint's build id.
+     */
+    fun setPifSecurityPatchEnabled(enabled: Boolean) {
+        val pif = _state.value.pif
+        val current = pif.draft[PifConfigEditor.SecurityPatchKey]?.takeIf(PifConfigEditor::isValidDate)
+            ?: pif.config?.securityPatch
+            ?: pif.valueOf("FINGERPRINT").let(PifConfigEditor::securityPatchFromFingerprint)
+        _state.update { state ->
+            val draft = state.pif.draft.toMutableMap()
+            if (enabled) {
+                draft[PifConfigEditor.SecurityPatchKey] = current ?: todayDate()
+            } else if (state.pif.config?.has(PifConfigEditor.SecurityPatchKey) == true) {
+                // An explicit empty draft value means "remove the key on save"; it must stay
+                // distinct from "no edit" so the toggle can visibly turn off.
+                draft[PifConfigEditor.SecurityPatchKey] = ""
+            } else {
+                draft.remove(PifConfigEditor.SecurityPatchKey)
+            }
+            state.copy(pif = state.pif.copy(draft = draft, dateError = null))
+        }
+    }
+
+    /** Fills SECURITY_PATCH with the date derived from the current fingerprint. */
+    fun setPifSecurityPatchAuto(value: String) {
+        if (!PifConfigEditor.isValidDate(value)) return
+        _state.update { state ->
+            val draft = state.pif.draft.toMutableMap()
+            val original = state.pif.config?.value(PifConfigEditor.SecurityPatchKey).orEmpty()
+            if (value == original) draft.remove(PifConfigEditor.SecurityPatchKey)
+            else draft[PifConfigEditor.SecurityPatchKey] = value
+            state.copy(pif = state.pif.copy(draft = draft, dateError = null))
+        }
+    }
+
+    /** Validates a `YYYY-MM-DD` security patch date; invalid input never enters the draft. */
+    fun setPifSecurityPatchDate(value: String) {
+        val text = value.trim()
+        if (text.isEmpty()) {
+            _state.update { state ->
+                val draft = state.pif.draft.toMutableMap()
+                if (state.pif.config?.has(PifConfigEditor.SecurityPatchKey) == true) {
+                    draft[PifConfigEditor.SecurityPatchKey] = ""
+                } else {
+                    draft.remove(PifConfigEditor.SecurityPatchKey)
+                }
+                state.copy(pif = state.pif.copy(draft = draft, dateError = null))
+            }
+            return
+        }
+        if (!PifConfigEditor.isValidDate(text)) {
+            _state.update {
+                it.copy(pif = it.pif.copy(dateError = tr("Use a real date in YYYY-MM-DD format")))
+            }
+            return
+        }
+        _state.update {
+            it.copy(
+                pif = it.pif.copy(
+                    draft = it.pif.draft + (PifConfigEditor.SecurityPatchKey to text),
+                    dateError = null,
+                ),
+            )
+        }
+    }
+
+    fun resetPifDraft() {
+        _state.update { it.copy(pif = it.pif.copy(draft = emptyMap(), dateError = null)) }
+    }
+
+    /**
+     * Rewrites the configuration with the pending edits, then writes it with a backup and
+     * verification. A key whose draft value is blank is removed from the file, so PIF falls back
+     * to its own default instead of reading an empty string.
+     */
+    fun savePifConfig() {
+        val pif = _state.value.pif
+        val config = pif.config ?: return
+        if (pif.saving || pif.draft.isEmpty()) return
+        if (_state.value.root?.granted != true) {
+            _state.update { it.copy(message = tr("Root permission is required to edit the PIF configuration")) }
+            return
+        }
+        if (pif.dateError != null) {
+            _state.update { it.copy(message = pif.dateError) }
+            return
+        }
+        val patch = pif.draft[PifConfigEditor.SecurityPatchKey]
+        if (patch != null && patch.isNotBlank() && !PifConfigEditor.isValidDate(patch)) {
+            _state.update { it.copy(message = tr("Use a real date in YYYY-MM-DD format")) }
+            return
+        }
+
+        viewModelScope.launch {
+            _state.update { it.copy(pif = it.pif.copy(saving = true, error = null)) }
+            val updated = withContext(Dispatchers.IO) {
+                var text = config.raw
+                pif.draft.forEach { (key, value) ->
+                    // An emptied key is removed from the file, so PIF falls back to its own default
+                    // instead of reading an empty string (which its parser treats as a value).
+                    text = if (value.isBlank()) {
+                        removeKey(text, config.format, key)
+                    } else {
+                        PifConfigEditor.setValue(text, config.format, key, value)
+                    }
+                }
+                text
+            }
+            val result = PifInstaller.write(config.path, updated) { }
+            val restarted = if (result.success) restartPlayServices() else false
+            val reparsed = if (result.success) {
+                withContext(Dispatchers.IO) { PifConfigEditor.parse(config.path, updated, config.format) }
+            } else {
+                null
+            }
+            _state.update { state ->
+                state.copy(
+                    pif = state.pif.copy(
+                        saving = false,
+                        config = reparsed ?: state.pif.config,
+                        draft = if (result.success) emptyMap() else state.pif.draft,
+                        lastSaved = result,
+                        error = if (result.success) null else result.detail,
+                    ),
+                    message = when {
+                        result.success && restarted ->
+                            tr("Saved {0} · Play services restarted", config.path.substringAfterLast('/'))
+                        result.success -> result.title
+                        else -> null
+                    },
+                )
+            }
+            if (result.success) refreshPifConfig()
+        }
+    }
+
+    /** Restarts Google Play services so PIF's zygisk hook reloads the new configuration immediately. */
+    private suspend fun restartPlayServices(): Boolean {
+        val result = Shell.su(
+            "pkill -f com.google.android.gms.unstable 2>/dev/null; " +
+                "killall com.google.android.gms.unstable 2>/dev/null; " +
+                "am force-stop com.google.android.gms >/dev/null 2>&1; " +
+                "true",
+        )
+        return result.ok
+    }
+
+    /** Removes a key from a PROP file (its whole line) or a JSON object (the member). */
+    private fun removeKey(raw: String, format: PifFormat, key: String): String {
+        if (format == PifFormat.JSON) return PifConfigEditor.removeValue(raw, key)
+        return raw.split('\n').filterNot { line ->
+            val trimmed = line.trim()
+            val eq = trimmed.indexOf('=')
+            eq > 0 && !trimmed.startsWith("#") && trimmed.substring(0, eq).trim() == key
+        }.joinToString("\n")
+    }
+
+    private fun todayDate(): String =
+        java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+
+    fun selectPifPath(path: String) {
+        loadPifConfig(path)
+    }
+
+    /**
+     * Imports a `pif.prop` / `pif.json` file and fills the custom fingerprint editor with its
+     * values. Non-blank entries become unsaved edits; blank lines are ignored.
+     */
+    fun importPifProp(uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val text = withContext(Dispatchers.IO) {
+                    getApplication<Application>().contentResolver.openInputStream(uri)?.use { stream ->
+                        val buffer = java.io.ByteArrayOutputStream()
+                        val chunk = ByteArray(16 * 1024)
+                        var total = 0
+                        while (true) {
+                            val read = stream.read(chunk)
+                            if (read < 0) break
+                            total += read
+                            if (total > MAX_IMPORT_BYTES) error(tr("File exceeds {0}MB", MAX_IMPORT_BYTES / 1024 / 1024))
+                            buffer.write(chunk, 0, read)
+                        }
+                        String(buffer.toByteArray(), Charsets.UTF_8)
+                    } ?: error(tr("Cannot read the selected file"))
+                }
+                val name = uri.lastPathSegment?.substringAfterLast('/').orEmpty()
+                val format = when {
+                    name.endsWith(".json", ignoreCase = true) -> PifFormat.JSON
+                    text.trimStart().startsWith("{") -> PifFormat.JSON
+                    else -> PifFormat.PROP
+                }
+                val parsed = PifConfigEditor.parse(name.ifBlank { "import" }, text, format)
+                val draft = parsed.entries
+                    .filter { it.value.isNotBlank() }
+                    .associate { it.key to it.value }
+                if (draft.isEmpty()) error(tr("No usable properties found in the file"))
+                _state.update {
+                    it.copy(
+                        pif = it.pif.copy(
+                            draft = draft,
+                            dateError = null,
+                            lastSaved = null,
+                            google = it.pif.google.copy(customSelected = true, error = null),
+                        ),
+                        message = tr("Imported {0} properties", draft.size),
+                    )
+                }
+            } catch (t: Throwable) {
+                _state.update {
+                    it.copy(message = tr("Import failed: {0}: {1}", t.javaClass.simpleName, t.message))
+                }
+            }
+        }
     }
 
     fun selectTarget(path: String) {
         // Path allow-list: the written file must be a keybox.xml under /data/adb (or the Oh My
         // Keymint keystore directory) — never /data/local/tmp, /system, or a path containing "..".
-        val inAllowedRoot = path.startsWith("/data/adb/") || path.startsWith("/data/misc/keystore/omk/")
-        if (!path.startsWith("/") || !path.endsWith("keybox.xml") || path.contains("..") || !inAllowedRoot) {
+        val error = KeyboxInstaller.targetPathError(path)
+        if (error != null) {
             _state.update {
-                it.copy(message = tr("Invalid target: select a keybox.xml under /data/adb/ or /data/misc/keystore/omk/, without '..'"))
+                it.copy(message = tr("Invalid target: {0}", error))
             }
             return
         }
@@ -946,7 +1647,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     updateInstall(progress.phase, 0.05f + progress.fraction * 0.85f)
                 }
                 pendingBytes = null
-                if (result.success) lastWrittenSha = result.sha256
                 _state.update {
                     it.copy(
                         install = it.install?.copy(
@@ -1021,7 +1721,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val result = BackupStore.restore(target, entry) { progress ->
                 updateInstall(progress.phase, 0.05f + progress.fraction * 0.85f)
             }
-            if (result.success) lastWrittenSha = result.sha256
             _state.update {
                 it.copy(
                     install = it.install?.copy(
@@ -1041,6 +1740,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteBackups(entries: List<BackupEntry>) {
         if (entries.isEmpty()) return
+        viewModelScope.launch {
+            val (removed, failures) = BackupStore.delete(entries)
+            refreshBackups()
+            _state.update {
+                it.copy(
+                    message = if (failures.isEmpty()) {
+                        tr("Deleted {0} backups", removed)
+                    } else {
+                        tr("Deleted {0}, {1} failed: {2}", removed, failures.size, failures.first())
+                    },
+                )
+            }
+        }
+    }
+
+    /** Deletes every backup listed in the Backup centre (used by the destructive "Clean all" action). */
+    fun deleteAllBackups() {
+        val entries = _state.value.backups?.entries.orEmpty()
+        if (entries.isEmpty()) {
+            _state.update { it.copy(message = tr("No backups to clean up")) }
+            return
+        }
         viewModelScope.launch {
             val (removed, failures) = BackupStore.delete(entries)
             refreshBackups()
@@ -1086,7 +1807,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (_state.value.moduleLoadChecking) return
         viewModelScope.launch {
             _state.update { it.copy(moduleLoadChecking = true) }
-            val status = ModuleLoadChecker.check(lastWrittenSha, _state.value.root, _state.value.targetPath)
+            val status = ModuleLoadChecker.check(_state.value.root)
             _state.update { it.copy(moduleLoad = status, moduleLoadChecking = false) }
         }
     }
@@ -1987,6 +2708,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Signature of the installed module list that produced the current update results. */
+    private var moduleUpdateSignature: String? = null
+
     fun loadModuleUpdates(manual: Boolean = false) {
         if (_state.value.moduleUpdates.loading) return
         viewModelScope.launch { checkModuleUpdates(manual) }
@@ -2002,6 +2726,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     moduleUpdates = it.moduleUpdates.copy(
                         items = emptyList(), loading = false, error = scanError,
+                        files = ModuleDownloadStore.list(getApplication()),
+                    ),
+                )
+            }
+            return
+        }
+        val signature = modules.sortedBy { it.id }.joinToString("\n") { module ->
+            "${module.id}|${module.version.orEmpty()}|${module.versionCode ?: ""}|${module.updateJson.orEmpty()}"
+        }
+        // Automatic refreshes only hit the update sources again when the installed module list
+        // (ids / versions / update URLs) changed; rechecking every pull-to-refresh took too long.
+        // The manual "Check for updates" button still forces a full recheck.
+        if (!manual && signature == moduleUpdateSignature && _state.value.moduleUpdates.items.isNotEmpty()) {
+            _state.update {
+                it.copy(
+                    moduleUpdates = it.moduleUpdates.copy(
+                        loading = false,
+                        error = null,
                         files = ModuleDownloadStore.list(getApplication()),
                     ),
                 )
@@ -2032,6 +2774,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
         }
+        moduleUpdateSignature = signature
         _state.update {
             it.copy(
                 moduleUpdates = it.moduleUpdates.copy(
@@ -2573,6 +3316,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setPredictiveBack(enabled: Boolean) = updateSettings { it.copy(predictiveBack = enabled) }
 
     fun setSwipeTabs(enabled: Boolean) = updateSettings { it.copy(swipeTabs = enabled) }
+
+    /** Adjusts the open-card transition speed multiplier (0.5x…2x). */
+    fun setOpenCardAnimSpeed(speed: Float) =
+        updateSettings { it.copy(openCardAnimSpeed = speed.coerceIn(0.5f, 2f)) }
 
     fun setAutoCheckRoot(enabled: Boolean) = updateSettings { it.copy(autoCheckRoot = enabled) }
 

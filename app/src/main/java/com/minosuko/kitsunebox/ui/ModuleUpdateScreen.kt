@@ -38,7 +38,7 @@ import ui.feice.mochi.basic.MochiDialogAction
 import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.basic.MochiProgressRing
 import ui.feice.mochi.basic.Text
-import ui.feice.mochi.icons.MochiIonicon
+import ui.feice.mochi.icons.MochiLucideIcon
 import ui.feice.mochi.list.MochiListRow
 import ui.feice.mochi.list.mochiListSection
 import ui.feice.mochi.navigation.MochiLazyCompactTitleScaffold
@@ -230,7 +230,7 @@ MochiLazyCompactTitleScaffold(
                         title = tr("Check failed"),
                         subtitle = ui.error,
                         destructive = true,
-                        leading = { MochiIonicon("alert-circle") },
+                        leading = { MochiLucideIcon("circle-exclamation-point") },
                     )
                 }
             }
@@ -333,7 +333,7 @@ MochiLazyCompactTitleScaffold(
                         },
                         value = tr("Manage"),
                         chevron = true,
-                        leading = { MochiIonicon("archive") },
+                        leading = { MochiLucideIcon("archive") },
                         onClick = { pendingFile = file },
                     )
                 }

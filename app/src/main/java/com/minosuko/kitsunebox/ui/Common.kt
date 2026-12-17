@@ -6,6 +6,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.padding
@@ -45,6 +46,7 @@ import com.minosuko.kitsunebox.data.KeyboxItem
 import com.minosuko.kitsunebox.data.KeyboxStatus
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.basic.MochiActivityIndicator
+import ui.feice.mochi.icons.MochiLucideIcon
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -281,11 +283,21 @@ private fun PillText(text: String, compact: Boolean, contentColor: Color) {
     )
 }
 
+/** Top-bar refresh action: spinner while loading, rotate icon when idle. */
+@Composable
+fun BarRefreshGlyph(loading: Boolean, contentDescription: String) {
+    if (loading) {
+        MochiActivityIndicator(size = 18.dp)
+    } else {
+        MochiLucideIcon("rotate-cw", contentDescription = contentDescription)
+    }
+}
+
 @Composable
 fun GreenChip(rating: GreenRating) {
     val scheme = MochiTheme.colorScheme
     when (rating) {
-        GreenRating.THREE_GREEN -> StatusPill(tr("Triple green"), scheme.primary, scheme.onPrimary)
+        GreenRating.THREE_GREEN -> StatusPill(tr("Triple green"), scheme.primaryContainer, scheme.onPrimaryContainer)
         GreenRating.NOT_THREE -> StatusPill(tr("Not triple green"), scheme.secondaryContainer, scheme.onSecondaryContainer)
         GreenRating.UNVERIFIED -> StatusPill(tr("Triple green unverified"), scheme.surfaceVariant, scheme.onSurfaceVariant)
     }
@@ -304,6 +316,22 @@ fun StatusChip(item: KeyboxItem) {
 
 fun shortPath(path: String, max: Int = 38): String =
     if (path.length <= max) path else "…" + path.takeLast(max - 1)
+
+/**
+ * A tap handler that is resilient inside scrolling containers: it does not rely on the list
+ * having fully settled, so a single tap after scrolling still opens the target.
+ */
+fun Modifier.singleTap(onClick: () -> Unit): Modifier =
+    pointerInput(onClick) {
+        detectTapGestures { onClick() }
+    }
+
+/** Formats a module.prop version for display, avoiding a doubled leading `v` when it already has one. */
+fun versionLabel(version: String?): String? {
+    val raw = version?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val stripped = raw.trimStart('v', 'V')
+    return if (stripped.isEmpty()) raw else "v$stripped"
+}
 
 fun formatBytes(bytes: Long?): String {
     if (bytes == null || bytes <= 0) return "-"

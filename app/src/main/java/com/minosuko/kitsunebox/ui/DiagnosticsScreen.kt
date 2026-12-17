@@ -23,7 +23,7 @@ import ui.feice.mochi.basic.MochiBarGroupItem
 import ui.feice.mochi.basic.MochiDialog
 import ui.feice.mochi.basic.MochiDialogAction
 import ui.feice.mochi.basic.MochiDialogActionRole
-import ui.feice.mochi.icons.MochiIonicon
+import ui.feice.mochi.icons.MochiLucideIcon
 import ui.feice.mochi.list.MochiListRow
 import ui.feice.mochi.list.mochiListSection
 import ui.feice.mochi.navigation.MochiLazyCompactTitleScaffold
@@ -70,7 +70,7 @@ MochiLazyCompactTitleScaffold(
                     },
                     navId = "diag.actions",
                     contentKey = "copy",
-                ) { MochiIonicon("copy", contentDescription = tr("Copy all logs")) }
+                ) { MochiLucideIcon("copy", contentDescription = tr("Copy all logs")) }
                 MochiBarGroupItem(
                     onClick = {
                         val errors = log.filter { it.level != LogLevel.INFO }
@@ -81,7 +81,7 @@ MochiLazyCompactTitleScaffold(
                     },
                     navId = "diag.actions",
                     contentKey = "copy-errors",
-                ) { MochiIonicon("alert-circle", contentDescription = tr("Copy error logs")) }
+                ) { MochiLucideIcon("circle-exclamation-point", contentDescription = tr("Copy error logs")) }
             }
         },
     ) {

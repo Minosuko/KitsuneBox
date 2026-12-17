@@ -61,11 +61,8 @@ fun KitsuneTheme(
     }
 
     val materials = iosMaterials(
-        isDark = isDark,
-        glass = settings.liquidGlass,
+        glass = settings.liquidGlass && !settings.glassBlurOnly,
         blur = true,
-        themeAccent = true,
-        blurOnly = settings.glassBlurOnly,
     )
 
     // Read the scheme the controller generates for the current mode/key colour. `currentColorScheme`

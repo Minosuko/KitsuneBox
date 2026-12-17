@@ -1,63 +1,82 @@
 ﻿package com.minosuko.kitsunebox.ui
 
 import android.os.Build
-import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.minosuko.kitsunebox.AppState
 import com.minosuko.kitsunebox.AppViewModel
 import com.minosuko.kitsunebox.core.AttestationVerdict
-import com.minosuko.kitsunebox.core.DiagLog
 import kotlinx.coroutines.delay
 import ui.feice.mochi.basic.MochiBarGroup
 import ui.feice.mochi.basic.MochiBarGroupItem
 import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiSwitch
 import ui.feice.mochi.basic.Text
+import ui.feice.mochi.effect.elastic.mochiPressDeform
+import ui.feice.mochi.effect.glow.mochiPressGlow
+import ui.feice.mochi.effect.glow.rememberMochiGlowState
 import ui.feice.mochi.icons.MochiIconStyle
-import ui.feice.mochi.icons.MochiIonicon
+import ui.feice.mochi.icons.MochiLucideIcon
+import ui.feice.mochi.list.MochiListDefaults
 import ui.feice.mochi.navigation.LocalMochiBottomBarInset
 import ui.feice.mochi.navigation.MochiLazyLargeTitleScaffold
 import ui.feice.mochi.navigation.mochiNavSource
-import com.minosuko.kitsunebox.i18n.tr
-import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.shape.MochiRoundedRectangle
 import ui.feice.mochi.theme.MochiTheme
+import com.minosuko.kitsunebox.i18n.tr
+import java.util.Locale
+import kotlin.math.roundToInt
 
 // Keep in sync with nav.push(..., from = ...) in KitsuneBoxApp, used for the open transition.
+private const val SourceDevice = "home/device"
 private const val SourceEnvironment = "home/environment"
 private const val SourceModule = "home/module"
 private const val SourceCurrentKeybox = "home/current-keybox"
@@ -65,11 +84,19 @@ private const val SourceDiagnostics = "home/diagnostics"
 private const val SourceAttestation = "home/attestation"
 private const val SourceModuleUpdates = "home/module-updates"
 private const val SourceDexopt = "home/dexopt"
+private const val SourcePif = "home/pif"
+
+/** Fixed state colors: independent of the active theme so the ring, percentage and chips never change color. */
+private val StateGreen = Color(0xFF239A68)
+private val StateAmber = Color(0xFFCE912B)
+private val StateRed = Color(0xFFD65050)
+private const val DayMillis = 86_400_000L
 
 @Composable
 fun HomeScreen(
     state: AppState,
     viewModel: AppViewModel,
+    onOpenDevice: () -> Unit,
     onOpenEnvironment: () -> Unit,
     onOpenModule: () -> Unit,
     onOpenCurrentKeybox: () -> Unit,
@@ -77,9 +104,9 @@ fun HomeScreen(
     onOpenAttestation: () -> Unit,
     onOpenModuleUpdates: () -> Unit,
     onOpenDexopt: () -> Unit,
+    onOpenPif: () -> Unit,
 ) {
     val root = state.root
-    val module = state.scan?.module
     val scheme = MochiTheme.colorScheme
     val listState = rememberLazyListState()
     val canScroll by remember(listState) {
@@ -102,106 +129,54 @@ fun HomeScreen(
                     navId = "home.actions",
                     contentKey = "refresh",
                 ) {
-                    // Only start the infinite animation while checking; when idle, no per-frame recomposition is produced.
-                    if (state.rootChecking) {
-                        val spin = rememberInfiniteTransition(label = "refresh")
-                        val angle = spin.animateFloat(
-                            initialValue = 0f,
-                            targetValue = 360f,
-                            animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing)),
-                            label = "refresh-angle",
-                        )
-                        MochiIonicon(
-                            "refresh",
-                            contentDescription = tr("Check again"),
-                            modifier = Modifier.graphicsLayer { rotationZ = angle.value },
-                        )
-                    } else {
-                        MochiIonicon("refresh", contentDescription = tr("Check again"))
-                    }
+                    BarRefreshGlyph(
+                        loading = state.rootChecking,
+                        contentDescription = tr("Check again"),
+                    )
                 }
             }
         },
         onRefresh = libraryRefresh,
         listState = listState,
     ) {
-        // Combined status hero: root permission and the current keybox lifetime in one card.
-        // Two click targets: the Root Status row opens the environment page, the keybox section
-        // opens the Tricky Store module page.
-        item(key = "status-hero") {
-            HomeStatusCard(
-                checking = state.rootChecking,
-                granted = root?.granted == true,
-                subtitle = when {
-                    state.rootChecking -> tr("Requesting authorization from the Root manager…")
-                    root?.granted == true -> root.manager.ifBlank { tr("Obtained root shell") }
-                    else -> root?.message ?: tr("Not checked yet")
-                },
-                expiry = state.currentMeta?.earliestExpiry,
-                onClick = onOpenEnvironment,
-                onOpenModule = onOpenCurrentKeybox,
+        // Top card: device info (section 1) + root status (section 2). Tapping the device
+        // section opens the Device page; tapping the root section opens Environment.
+        item(key = "device-root-card") {
+            HomeDeviceRootCard(
+                state = state,
+                onOpenDevice = onOpenDevice,
+                onOpenEnvironment = onOpenEnvironment,
             )
         }
 
-        // Give the hardware details more width than the update count.
-        item(key = "bento-row-1") {
+        // Second card: current keybox and Tricky Store module runtime combined into one section,
+        // with the animated expiry ring and a lifetime bar underneath. Tapping opens the module page.
+        item(key = "keybox-ts-card") {
+            HomeKeyboxModuleCard(
+                state = state,
+                onClick = onOpenCurrentKeybox,
+            )
+        }
+
+        // Updates + Key Check.
+        item(key = "grid-update-check") {
             Row(
                 Modifier
                     .fillMaxWidth()
                     .height(IntrinsicSize.Min),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                HomeDeviceTile(Modifier.weight(1.15f).fillMaxHeight())
-                HomeUpdateTile(
-                    modifier = Modifier.weight(0.85f).fillMaxHeight(),
-                    loading = state.moduleUpdates.loading,
-                    count = state.moduleUpdates.items.count { it.hasUpdate } +
-                        if (state.appUpdate.available) 1 else 0,
-                    onClick = onOpenModuleUpdates,
-                )
-            }
-        }
-
-        item(key = "module-tools") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                tr("Tools"),
-                style = MochiTheme.textStyles.titleSmall,
-                color = scheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 4.dp),
-            )
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .height(IntrinsicSize.Min),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
+                val updateCount = state.moduleUpdates.items.count { it.hasUpdate } +
+                    if (state.appUpdate.available) 1 else 0
                 HomeGridCard(
                     modifier = Modifier.weight(1f).fillMaxHeight(),
-                    // Reflect whichever backend is present: both installed shows "TS + OMK",
-                    // OMK-only shows Oh My Keymint, nothing shows the fallback label.
-                    title = when {
-                        module?.installed == true && state.scan.omk != null -> "TS + OMK"
-                        module?.installed == true -> "Tricky Store"
-                        state.scan?.omk != null -> "Oh My Keymint"
-                        else -> tr("Not recognized")
-                    },
-                    summary = when {
-                        state.scan?.omkRunning == true -> tr("OMK daemon running; its keybox takes precedence")
-                        module?.installed == true -> tr("Module status, backups, and replacement target")
-                        state.scan?.omk != null -> tr("Module status, backups, and replacement target")
-                        else -> "Tricky Store / Oh My Keymint"
-                    },
-                    icon = "cube",
+                    title = tr("Update"),
+                    icon = "cloud-download",
                     iconContainer = scheme.primaryContainer,
                     iconContent = scheme.onPrimaryContainer,
-                    sourceKey = SourceModule,
-                    badge = when {
-                        state.scan?.omkRunning == true -> tr("OMK running")
-                        module?.installed == true || state.scan?.omk != null -> tr("Recognized")
-                        else -> null
-                    },
-                    onClick = onOpenModule,
+                    sourceKey = SourceModuleUpdates,
+                    badge = updateCount.takeIf { it > 0 }?.toString(),
+                    onClick = onOpenModuleUpdates,
                 )
                 val attestation = state.attestation
                 HomeGridCard(
@@ -213,7 +188,7 @@ fun HomeScreen(
                         attestation.valid -> tr("Last check valid")
                         else -> tr("Last check failed")
                     },
-                    icon = "shield-checkmark",
+                    icon = "shield-check",
                     iconContainer = scheme.primaryContainer,
                     iconContent = scheme.onPrimaryContainer,
                     sourceKey = SourceAttestation,
@@ -254,48 +229,68 @@ fun HomeScreen(
                     onClick = onOpenAttestation,
                 )
             }
-            }
         }
 
-        item(key = "device-tools") {
-            val dexoptUi = state.dexopt
-            val savedJob = dexoptUi.savedJob
+        // Play Integrity Fix: separate from Tricky Store because both the module and its
+        // configuration file are managed here rather than through the keybox pages.
+        item(key = "pif-card") {
+            val pif = state.pif
+            val primary = pif.scan?.variants?.firstOrNull()
+            HomeGridCard(
+                modifier = Modifier.fillMaxWidth(),
+                title = primary?.kind?.let(::variantName) ?: tr("Play Integrity Fix"),
+                icon = "fingerprint-pattern",
+                iconContainer = scheme.secondaryContainer,
+                iconContent = scheme.onSecondaryContainer,
+                sourceKey = SourcePif,
+                badge = when {
+                    pif.scanning -> tr("Scanning")
+                    primary == null -> null
+                    pif.scan?.activePath != null -> tr("Recognized")
+                    else -> tr("No config")
+                },
+                badgeContainer = when {
+                    primary != null && pif.scan?.activePath != null -> scheme.primaryContainer
+                    else -> scheme.surfaceVariant
+                },
+                badgeContent = when {
+                    primary != null && pif.scan?.activePath != null -> scheme.onPrimaryContainer
+                    else -> scheme.onSurfaceVariant
+                },
+                onClick = onOpenPif,
+            )
+        }
+
+        // Tools: dex2oat compile + diagnostics.
+        item(key = "grid-tools") {
             Row(
                 Modifier
                     .fillMaxWidth()
                     .height(IntrinsicSize.Min),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                val entries = DiagLog.entries.collectAsState()
-                val logCount by remember(entries) { derivedStateOf { entries.value.size } }
-                HomeToolTile(
+                HomeGridCard(
                     modifier = Modifier.weight(1f).fillMaxHeight(),
-                    icon = "flash",
                     title = tr("dex2oat Compile"),
-                    summary = when {
-                        dexoptUi.runtime.running ->
-                            tr("Compiling {0}/{1}", dexoptUi.runtime.done, dexoptUi.runtime.total)
-                        savedJob?.finished == true ->
-                            tr("Last run succeeded {0} · failed {1}", savedJob.done.size, savedJob.failed.size)
-                        savedJob != null ->
-                            tr("Last run incomplete · {0} remaining", savedJob.remaining().size)
-                        else -> tr("Not compiled · tap to start")
-                    },
-                    navSource = SourceDexopt,
+                    icon = "zap",
+                    iconContainer = scheme.primaryContainer,
+                    iconContent = scheme.onPrimaryContainer,
+                    sourceKey = SourceDexopt,
                     onClick = onOpenDexopt,
                 )
-                HomeToolTile(
+                HomeGridCard(
                     modifier = Modifier.weight(1f).fillMaxHeight(),
-                    icon = "document-text",
                     title = tr("Diagnostics"),
-                    summary = tr("{0} log entries", logCount),
-                    navSource = SourceDiagnostics,
+                    icon = "file-text",
+                    iconContainer = scheme.primaryContainer,
+                    iconContent = scheme.onPrimaryContainer,
+                    sourceKey = SourceDiagnostics,
                     onClick = onOpenDiagnostics,
                 )
             }
         }
 
-        // Bento row 4: developer switches as one full-width tile.
+        // Developer switches as one full-width tile.
         item(key = "developer-card") {
             HomeDeveloperTile(state, viewModel)
         }
@@ -308,346 +303,619 @@ fun HomeScreen(
     }
 }
 
+/** Rounded card shape shared by every Home tile; matches the mochi 2.9 section corner. */
+@Composable
+private fun rememberCardShape(): Shape {
+    val corner = MochiListDefaults.SectionCorner
+    return remember(corner) { MochiRoundedRectangle(corner) }
+}
+
 /**
- * Combined top card: root access and the current keybox lifetime. A single hero keeps the two most
- * important status signals together instead of spreading them over two separate cards.
+ * Top card combining the device information (upper section) and the root status (lower section).
+ * Tapping the device section opens the Device subtab; tapping the root section opens Environment.
  */
 @Composable
-private fun HomeStatusCard(
-    checking: Boolean,
-    granted: Boolean,
-    subtitle: String,
-    expiry: Long?,
-    onClick: () -> Unit,
-    onOpenModule: () -> Unit,
+private fun HomeDeviceRootCard(
+    state: AppState,
+    onOpenDevice: () -> Unit,
+    onOpenEnvironment: () -> Unit,
 ) {
     val scheme = MochiTheme.colorScheme
     val textStyles = MochiTheme.textStyles
-    val shape = MochiTheme.shapes.extraLarge
+    val root = state.root
+    val checking = state.rootChecking
+    val granted = root?.granted == true
+    val corner = MochiListDefaults.SectionCorner
+    val shape = rememberCardShape()
     val background = glassContainerColor()
-    val statusContainer = when {
-        checking -> scheme.surfaceVariant
-        granted -> scheme.primaryContainer
-        else -> scheme.errorContainer
+    val glow = rememberMochiGlowState()
+    val deviceName = remember {
+        val maker = Build.MANUFACTURER.replaceFirstChar { it.uppercase() }
+        if (maker.isBlank()) Build.MODEL else "$maker ${Build.MODEL}"
     }
-    val statusContent = when {
+    val kernel = System.getProperty("os.version")?.takeIf { it.isNotBlank() } ?: "—"
+
+    val rootSubtitle = when {
+        checking -> tr("Requesting authorization from the Root manager…")
+        granted -> root?.uid ?: tr("Obtained root shell")
+        root == null -> tr("Not checked yet")
+        else -> root.message ?: tr("Not authorized")
+    }
+    val rootPillText = when {
+        checking -> tr("Checking")
+        granted -> tr("Authorized")
+        else -> tr("Not authorized")
+    }
+    val rootDot = when {
+        checking -> scheme.onSurfaceVariant.copy(alpha = 0.35f)
+        granted -> StateGreen
+        else -> StateRed
+    }
+    val rootPillContainer = when {
+        checking -> scheme.surfaceVariant
+        granted -> StateGreen.copy(alpha = 0.16f)
+        else -> StateRed.copy(alpha = 0.16f)
+    }
+    val rootPillContent = when {
         checking -> scheme.onSurfaceVariant
-        granted -> scheme.onPrimaryContainer
-        else -> scheme.onErrorContainer
+        granted -> StateGreen
+        else -> StateRed
     }
 
     Column(
         Modifier
             .fillMaxWidth()
-            .mochiNavSource(SourceEnvironment, 28.dp, background)
-            .homeTileSurface()
-            .padding(16.dp),
+            .mochiNavSource(SourceDevice, corner, background)
+            .mochiPressDeform()
+            .homeTileSurface(shape)
+            .mochiPressGlow(glow, shape),
     ) {
-        // Root status row: opens the environment page.
+        // Section 1: device information.
         Row(
-            Modifier
+            modifier = Modifier
                 .fillMaxWidth()
-                .clip(MochiTheme.shapes.large)
-                .clickable(onClick = onClick),
+                .singleTap(onOpenDevice)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
                 Modifier
-                    .size(44.dp)
-                    .background(
-                        if (granted) scheme.primaryContainer else scheme.surfaceVariant,
-                        MochiTheme.shapes.large,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                MochiIonicon(
-                    "shield-checkmark",
-                    style = MochiIconStyle.Filled,
-                    size = 26.dp,
-                    tint = if (granted) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
-                )
-            }
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Text(tr("Root Status"), style = textStyles.titleMedium)
-                Text(
-                    subtitle,
-                    style = textStyles.bodySmall,
-                    color = scheme.onSurfaceVariant,
-                    maxLines = 2,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-            }
-            Spacer(Modifier.width(8.dp))
-            StatusPill(
-                text = when {
-                    checking -> tr("Checking")
-                    granted -> tr("Authorized")
-                    else -> tr("Not authorized")
-                },
-                containerColor = statusContainer,
-                contentColor = statusContent,
-            )
-        }
-
-        if (expiry != null) {
-            Spacer(Modifier.height(12.dp))
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(scheme.onSurface.copy(alpha = 0.08f)),
-            )
-            Spacer(Modifier.height(10.dp))
-            // Current keybox section: opens the Tricky Store module page, not the environment page.
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .mochiNavSource(SourceCurrentKeybox, 16.dp, background)
-                    .clip(MochiTheme.shapes.large)
-                    .clickable(onClick = onOpenModule)
-                    .padding(vertical = 4.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            tr("Current keybox"),
-                            style = textStyles.footnote,
-                            color = scheme.onSurfaceVariant,
-                        )
-                        Text(
-                            tr("Expires {0}", formatDate(expiry)),
-                            style = textStyles.bodyMedium,
-                            modifier = Modifier.padding(top = 2.dp),
-                        )
-                    }
-                    MochiIonicon(
-                        "chevron-forward",
-                        size = 18.dp,
-                        tint = scheme.onSurfaceVariant,
-                    )
-                }
-                Spacer(Modifier.height(12.dp))
-                KeyboxExpiryGauge(expiry)
-            }
-        }
-    }
-}
-
-/** Seconds-level expiry countdown; isolated so only this block recomposes every second. */
-@Composable
-private fun KeyboxExpiryGauge(expiry: Long) {
-    val now by produceState(System.currentTimeMillis(), expiry) {
-        value = System.currentTimeMillis()
-        while (value < expiry) {
-            delay(minOf(1_000, expiry - value))
-            value = System.currentTimeMillis()
-        }
-    }
-    ExpiryGauge(
-        expiresAt = expiry,
-        nowMs = now,
-        modifier = Modifier.fillMaxWidth(),
-    )
-}
-
-/**
- * Shared Bento tile surface, with an optional open-transition source marker.
- */
-@Composable
-private fun BentoTile(
-    modifier: Modifier,
-    navSource: String? = null,
-    onClick: (() -> Unit)? = null,
-    content: @Composable () -> Unit,
-) {
-    val shape = MochiTheme.shapes.extraLarge
-    val background = glassContainerColor()
-    var surface = modifier
-    if (navSource != null) surface = surface.mochiNavSource(navSource, 28.dp, background)
-    surface = surface.homeTileSurface()
-    if (onClick != null) {
-        surface = surface.clip(shape).clickable(onClick = onClick)
-    }
-    Box(surface) { content() }
-}
-
-@Composable
-private fun Modifier.homeTileSurface(): Modifier {
-    val shape = MochiTheme.shapes.extraLarge
-    val surface = glassSurfaceBackground(shape, glassContainerColor())
-    return if (LocalMochiLiquidGlassActive.current) surface else {
-        surface.border(1.dp, MochiTheme.colorScheme.onSurface.copy(alpha = 0.06f), shape)
-    }
-}
-
-/** Bento tile: device model, Android version and kernel stacked compactly. */
-@Composable
-private fun HomeDeviceTile(modifier: Modifier) {
-    val scheme = MochiTheme.colorScheme
-    val textStyles = MochiTheme.textStyles
-    val deviceName = remember {
-        val maker = Build.MANUFACTURER.replaceFirstChar { it.uppercase() }
-        if (maker.isBlank()) Build.MODEL else "$maker ${Build.MODEL}"
-    }
-    BentoTile(modifier.heightIn(min = 128.dp)) {
-        Column(Modifier.fillMaxSize().padding(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier
-                        .size(36.dp)
-                        .background(scheme.primaryContainer, MochiTheme.shapes.medium),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    MochiIonicon(
-                        "phone-portrait",
-                        style = MochiIconStyle.Filled,
-                        tint = scheme.onPrimaryContainer,
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
-                Spacer(Modifier.width(10.dp))
-                Text(tr("Device"), style = textStyles.footnote, color = scheme.onSurfaceVariant)
-            }
-            Spacer(Modifier.weight(1f))
-            Text(
-                deviceName,
-                style = textStyles.titleSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
-                style = textStyles.footnote,
-                color = scheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 3.dp),
-            )
-            Text(
-                System.getProperty("os.version")?.takeIf { it.isNotBlank() } ?: "—",
-                style = textStyles.footnote,
-                color = scheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 2.dp),
-            )
-        }
-    }
-}
-
-/** Bento tile: pending updates with a big count; tap opens the unified update page. */
-@Composable
-private fun HomeUpdateTile(
-    modifier: Modifier,
-    loading: Boolean,
-    count: Int,
-    onClick: () -> Unit,
-) {
-    val scheme = MochiTheme.colorScheme
-    val textStyles = MochiTheme.textStyles
-    BentoTile(modifier.heightIn(min = 128.dp), navSource = SourceModuleUpdates, onClick = onClick) {
-        Column(Modifier.fillMaxSize().padding(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier
-                        .size(36.dp)
-                        .background(scheme.primaryContainer, MochiTheme.shapes.medium),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    MochiIonicon(
-                        "cloud-download",
-                        style = MochiIconStyle.Filled,
-                        tint = scheme.onPrimaryContainer,
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
-                Spacer(Modifier.width(10.dp))
-                Text(tr("Update"), style = textStyles.footnote, color = scheme.onSurfaceVariant)
-                Spacer(Modifier.weight(1f))
-                if (count > 0) {
-                    Box(
-                        Modifier
-                            .size(8.dp)
-                            .background(scheme.primary, CircleShape),
-                    )
-                }
-            }
-            Spacer(Modifier.weight(1f))
-            Text(
-                when {
-                    loading -> "…"
-                    count > 0 -> count.toString()
-                    else -> "✓"
-                },
-                style = textStyles.titleLarge,
-            )
-            Text(
-                when {
-                    loading -> tr("Checking for updates…")
-                    count > 0 -> tr("{0} update(s) available", count)
-                    else -> tr("Up to date")
-                },
-                style = textStyles.footnote,
-                color = scheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 3.dp),
-            )
-        }
-    }
-}
-
-/** Bento tile: compact horizontal tool entry — icon block, one-line status, chevron. */
-@Composable
-private fun HomeToolTile(
-    modifier: Modifier,
-    icon: String,
-    title: String,
-    summary: String,
-    navSource: String,
-    onClick: () -> Unit,
-) {
-    val scheme = MochiTheme.colorScheme
-    val textStyles = MochiTheme.textStyles
-    BentoTile(modifier.heightIn(min = 92.dp), navSource = navSource, onClick = onClick) {
-        Row(
-            Modifier
-                .fillMaxSize()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                Modifier
-                    .size(30.dp)
+                    .size(40.dp)
                     .background(scheme.primaryContainer, MochiTheme.shapes.medium),
                 contentAlignment = Alignment.Center,
             ) {
-                MochiIonicon(
-                    icon,
+                MochiLucideIcon(
+                    "smartphone",
                     style = MochiIconStyle.Filled,
                     tint = scheme.onPrimaryContainer,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(22.dp),
                 )
             }
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(title, style = textStyles.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(
-                    summary,
-                    style = textStyles.footnote,
+                    tr("Device"),
+                    style = textStyles.labelSmall,
+                    color = scheme.onSurfaceVariant.copy(alpha = 0.72f),
+                )
+                Text(
+                    deviceName,
+                    style = textStyles.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+                Text(
+                    "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · $kernel",
+                    style = textStyles.bodySmall,
                     color = scheme.onSurfaceVariant,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 2.dp),
                 )
             }
-            MochiIonicon(
-                "chevron-forward",
+            Spacer(Modifier.width(8.dp))
+            MochiLucideIcon(
+                "chevron-right",
                 tint = scheme.onSurfaceVariant,
-                modifier = Modifier.size(15.dp),
+                size = 18.dp,
             )
         }
+
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .height(1.dp)
+                .background(scheme.surfaceVariant),
+        )
+
+        // Section 2: root status.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .singleTap(onOpenEnvironment)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier
+                    .size(7.dp)
+                    .background(rootDot, CircleShape),
+            )
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        tr("Root Status"),
+                        style = textStyles.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    StatusPill(
+                        text = rootPillText,
+                        containerColor = rootPillContainer,
+                        contentColor = rootPillContent,
+                    )
+                }
+                Text(
+                    rootSubtitle,
+                    style = textStyles.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 3.dp),
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            MochiLucideIcon(
+                "chevron-right",
+                tint = scheme.onSurfaceVariant,
+                size = 18.dp,
+            )
+        }
+    }
+}
+
+/**
+ * Second card: current keybox + Tricky Store runtime state in one section.
+ * The keybox half shows the animated expiry ring and countdown plus a lifetime bar underneath;
+ * the module half shows the detected daemon state from [AppState.moduleLoad].
+ */
+@Composable
+private fun HomeKeyboxModuleCard(
+    state: AppState,
+    onClick: () -> Unit,
+) {
+    val scheme = MochiTheme.colorScheme
+    val textStyles = MochiTheme.textStyles
+    val root = state.root
+    val granted = root?.granted == true
+    val meta = state.currentMeta
+    val expiry = meta?.earliestExpiry
+    val loading = state.rootChecking || state.keyboxLoading
+    val now by produceState(System.currentTimeMillis(), expiry, loading) {
+        if (loading || expiry == null) return@produceState
+        while (true) {
+            delay(1_000)
+            value = System.currentTimeMillis()
+        }
+    }
+    val remaining = if (expiry != null) expiry - now else 0L
+    val expired = expiry != null && remaining <= 0L
+    val span = if (expiry != null) {
+        val start = meta?.earliestIssuedAt
+        if (start != null && expiry > start) expiry - start else 30L * DayMillis
+    } else {
+        0L
+    }
+    val fraction = when {
+        expiry == null -> null
+        expired -> 0f
+        span > 0L -> (remaining.toFloat() / span.toFloat()).coerceIn(0f, 1f)
+        else -> 0f
+    }
+    val accent = when {
+        expiry == null -> scheme.onSurfaceVariant.copy(alpha = 0.35f)
+        expired || remaining < 7L * DayMillis -> StateRed
+        remaining < 14L * DayMillis -> StateAmber
+        else -> StateGreen
+    }
+    val pillText = when {
+        expiry == null -> tr("Not read")
+        expired -> tr("Expired")
+        remaining < 7L * DayMillis -> tr("Urgent")
+        remaining < 14L * DayMillis -> tr("Expiring soon")
+        else -> tr("Sufficient")
+    }
+    val pillContainer = when {
+        expiry == null -> scheme.surfaceVariant
+        expired || remaining < 7L * DayMillis -> StateRed.copy(alpha = 0.16f)
+        remaining < 14L * DayMillis -> StateAmber.copy(alpha = 0.16f)
+        else -> StateGreen.copy(alpha = 0.16f)
+    }
+    val pillContent = when {
+        expiry == null -> scheme.onSurfaceVariant
+        expired || remaining < 7L * DayMillis -> StateRed
+        remaining < 14L * DayMillis -> StateAmber
+        else -> StateGreen
+    }
+    val keyboxSubtitle = when {
+        loading -> ""
+        !granted -> tr("Root permission required")
+        expiry == null -> state.currentError ?: tr("No current keybox read")
+        expired -> tr("Expired on {0}", formatDate(expiry))
+        else -> tr("Expires {0}", formatDate(expiry))
+    }
+    val countdownText = if (!loading && granted && expiry != null && !expired) {
+        formatCountdown(remaining)
+    } else {
+        null
+    }
+
+    val load = state.moduleLoad
+    val tsName = load?.tsName?.takeIf { it.isNotBlank() }
+        ?: state.scan?.module?.moduleName?.takeIf { it.isNotBlank() }
+        ?: "Tricky Store"
+    val moduleTitle = when {
+        load?.tsInstalled == true && load.omkInstalled -> "$tsName + Oh My Keymint"
+        load?.tsInstalled == true -> tsName
+        load?.omkInstalled == true -> "Oh My Keymint"
+        load?.tsResidualConfig == true -> tr("Tricky Store · config only")
+        else -> tsName
+    }
+    val modulePill = when {
+        state.moduleLoadChecking -> tr("Checking")
+        load == null -> tr("Not checked")
+        load.conflict -> tr("Running conflict")
+        load.tsRunning || load.omkRunning -> tr("Running")
+        !load.tsInstalled && !load.omkInstalled -> tr("Not installed")
+        !(load.tsEnabled || (load.omkInstalled && load.omkEnabled)) -> tr("Disabled")
+        else -> tr("Not running")
+    }
+    val moduleRunning = load?.tsRunning == true || load?.omkRunning == true
+    val moduleError = !state.moduleLoadChecking && load != null &&
+        (load.conflict || (!load.tsInstalled && !load.omkInstalled) ||
+            !(load.tsEnabled || (load.omkInstalled && load.omkEnabled)))
+    val modulePillContainer = when {
+        moduleError -> StateRed.copy(alpha = 0.16f)
+        moduleRunning -> StateGreen.copy(alpha = 0.16f)
+        else -> scheme.surfaceVariant
+    }
+    val modulePillContent = when {
+        moduleError -> StateRed
+        moduleRunning -> StateGreen
+        else -> scheme.onSurfaceVariant
+    }
+    val moduleSubtitle = when {
+        state.moduleLoadChecking -> tr("Checking module runtime state…")
+        load == null -> tr("Not checked yet")
+        load.pendingReboot -> buildString {
+            append(load.detail)
+            append(" · ")
+            append(tr("Pending reboot"))
+        }
+        else -> load.detail
+    }
+
+    val corner = MochiListDefaults.SectionCorner
+    val shape = rememberCardShape()
+    val background = glassContainerColor()
+    val glow = rememberMochiGlowState()
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .mochiNavSource(SourceCurrentKeybox, corner, background)
+            .mochiPressDeform()
+            .homeTileSurface(shape)
+            .mochiPressGlow(glow, shape)
+            .singleTap(onClick)
+            .padding(16.dp),
+    ) {
+        if (loading) {
+            val pulse by rememberInfiniteTransition(label = "env-skeleton")
+                .animateFloat(
+                    initialValue = 0.45f,
+                    targetValue = 0.95f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(820, easing = FastOutSlowInEasing),
+                        repeatMode = RepeatMode.Reverse,
+                    ),
+                    label = "env-skeleton-alpha",
+                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .alpha(pulse),
+                ) {
+                    SkeletonBar(52.dp, 8.dp)
+                    Spacer(Modifier.height(9.dp))
+                    SkeletonBar(128.dp, 16.dp)
+                    Spacer(Modifier.height(8.dp))
+                    SkeletonBar(92.dp, 10.dp)
+                    Spacer(Modifier.height(14.dp))
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(scheme.surfaceVariant),
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    SkeletonBar(78.dp, 11.dp)
+                    Spacer(Modifier.height(7.dp))
+                    SkeletonBar(172.dp, 10.dp)
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    KeyboxExpiryRing(
+                        fraction = null,
+                        color = StateGreen,
+                        loading = true,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    SkeletonBar(30.dp, 8.dp)
+                }
+            }
+        } else {
+            // Current keybox section.
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            tr("Current keybox"),
+                            style = textStyles.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                        )
+                        StatusPill(
+                            text = pillText,
+                            containerColor = pillContainer,
+                            contentColor = pillContent,
+                        )
+                    }
+                    Spacer(Modifier.height(5.dp))
+                    Text(
+                        keyboxSubtitle,
+                        style = textStyles.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (countdownText != null) {
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            countdownText,
+                            style = textStyles.bodySmall.copy(fontWeight = FontWeight.Medium),
+                            color = accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    ExpiryBar(
+                        fraction = fraction ?: 0f,
+                        color = accent,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    KeyboxExpiryRing(
+                        fraction = fraction,
+                        color = accent,
+                        loading = false,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        tr("Validity"),
+                        style = textStyles.labelSmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 12.dp)
+                    .height(1.dp)
+                    .background(scheme.surfaceVariant),
+            )
+
+            // Tricky Store module section.
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    Modifier
+                        .size(36.dp)
+                        .background(scheme.primaryContainer, MochiTheme.shapes.medium),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    MochiLucideIcon(
+                        "box",
+                        style = MochiIconStyle.Filled,
+                        tint = scheme.onPrimaryContainer,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Column(Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            moduleTitle,
+                            style = textStyles.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        StatusPill(
+                            text = modulePill,
+                            containerColor = modulePillContainer,
+                            contentColor = modulePillContent,
+                        )
+                    }
+                    Text(
+                        moduleSubtitle,
+                        style = textStyles.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 3.dp),
+                    )
+                }
+                MochiLucideIcon(
+                    "chevron-right",
+                    tint = scheme.onSurfaceVariant,
+                    size = 18.dp,
+                )
+            }
+        }
+    }
+}
+
+/** Thin remaining-lifetime bar shown underneath the keybox info, animated like the ring. */
+@Composable
+private fun ExpiryBar(
+    fraction: Float,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    val animated by animateFloatAsState(
+        targetValue = fraction.coerceIn(0f, 1f),
+        animationSpec = tween(
+            durationMillis = 950,
+            easing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f),
+        ),
+        label = "expiry-bar",
+    )
+    val scheme = MochiTheme.colorScheme
+    Box(
+        modifier
+            .height(6.dp)
+            .clip(RoundedCornerShape(3.dp))
+            .background(scheme.surfaceVariant),
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth(animated)
+                .fillMaxHeight()
+                .clip(RoundedCornerShape(3.dp))
+                .background(color.copy(alpha = 0.85f)),
+        )
+    }
+}
+
+/**
+ * 92dp ring: shows the remaining-validity percentage in the center.
+ * While loading only the track is drawn; once the expiry is known the arc eases from 0 to the target.
+ */
+@Composable
+private fun KeyboxExpiryRing(
+    fraction: Float?,
+    color: Color,
+    loading: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val track = MochiTheme.colorScheme.surfaceVariant
+    val animated = remember { Animatable(0f) }
+    LaunchedEffect(fraction, loading) {
+        when {
+            loading -> animated.snapTo(0f)
+            fraction != null -> animated.animateTo(
+                targetValue = fraction.coerceIn(0f, 1f),
+                animationSpec = tween(
+                    durationMillis = 950,
+                    easing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f),
+                ),
+            )
+            else -> animated.snapTo(0f)
+        }
+    }
+
+    Box(
+        modifier = modifier.size(92.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val stroke = 8.dp.toPx()
+            val inset = stroke / 2f
+            val arcSize = Size(size.width - stroke, size.height - stroke)
+            val topLeft = Offset(inset, inset)
+            val strokeStyle = Stroke(width = stroke, cap = StrokeCap.Round)
+            drawArc(
+                color = track,
+                startAngle = -90f,
+                sweepAngle = 360f,
+                useCenter = false,
+                topLeft = topLeft,
+                size = arcSize,
+                style = strokeStyle,
+            )
+            if (!loading && fraction != null) {
+                val shown = animated.value.coerceIn(0f, 1f)
+                if (shown > 0.004f) {
+                    drawArc(
+                        color = color,
+                        startAngle = -90f,
+                        sweepAngle = 360f * shown,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = strokeStyle,
+                    )
+                }
+            }
+        }
+        if (!loading && fraction != null) {
+            Text(
+                text = "${(animated.value.coerceIn(0f, 1f) * 100f).roundToInt()}%",
+                style = MochiTheme.textStyles.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = color,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SkeletonBar(width: Dp, height: Dp) {
+    Box(
+        Modifier
+            .width(width)
+            .height(height)
+            .clip(RoundedCornerShape(6.dp))
+            .background(MochiTheme.colorScheme.surfaceVariant),
+    )
+}
+
+private fun formatCountdown(remainingMs: Long): String {
+    val totalSec = (remainingMs / 1000L).coerceAtLeast(0L)
+    val days = totalSec / 86_400L
+    val hours = (totalSec % 86_400L) / 3_600L
+    val minutes = (totalSec % 3_600L) / 60L
+    val seconds = totalSec % 60L
+    val time = String.format(Locale.US, "%02d:%02d:%02d", hours, minutes, seconds)
+    return tr("Remaining {0}d {1}", days, time)
+}
+
+/** Card surface: local liquid-glass / AMOLED aware container, with a hairline border in plain mode. */
+@Composable
+private fun Modifier.homeTileSurface(shape: Shape): Modifier {
+    val surface = glassSurfaceBackground(shape, glassContainerColor())
+    return if (LocalMochiLiquidGlassActive.current) surface else {
+        surface.border(1.dp, MochiTheme.colorScheme.onSurface.copy(alpha = 0.06f), shape)
     }
 }
 
@@ -656,43 +924,47 @@ private fun HomeToolTile(
 private fun HomeDeveloperTile(state: AppState, viewModel: AppViewModel) {
     val scheme = MochiTheme.colorScheme
     val granted = state.root?.granted == true
-    BentoTile(Modifier.fillMaxWidth()) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-            HomeDeveloperRow(
-                icon = "construct",
-                title = tr("Developer options"),
-                status = when {
-                    !granted -> tr("Requires root")
-                    state.developer.enabled == null -> tr("Not checked yet")
-                    state.developer.enabled == true -> tr("Enabled")
-                    else -> tr("Disabled")
-                },
-                checked = state.developer.enabled == true,
-                enabled = granted && !state.developer.busy && state.developer.enabled != null,
-                onToggle = { viewModel.setDeveloperOptions(it) },
-            )
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(scheme.onSurface.copy(alpha = 0.06f)),
-            )
-            HomeDeveloperRow(
-                icon = "bug",
-                title = tr("USB debugging"),
-                status = when {
-                    !granted -> tr("Requires root")
-                    state.developer.usbDebugging == null -> tr("Not checked yet")
-                    state.developer.usbDebugging == true -> tr("Enabled")
-                    else -> tr("Disabled")
-                },
-                checked = state.developer.usbDebugging == true,
-                enabled = state.developer.enabled == true &&
-                    !state.developer.busy &&
-                    state.developer.usbDebugging != null,
-                onToggle = { viewModel.setUsbDebugging(it) },
-            )
-        }
+    val shape = rememberCardShape()
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .homeTileSurface(shape)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+    ) {
+        HomeDeveloperRow(
+            icon = "hard-hat",
+            title = tr("Developer options"),
+            status = when {
+                !granted -> tr("Requires root")
+                state.developer.enabled == null -> tr("Not checked yet")
+                state.developer.enabled == true -> tr("Enabled")
+                else -> tr("Disabled")
+            },
+            checked = state.developer.enabled == true,
+            enabled = granted && !state.developer.busy && state.developer.enabled != null,
+            onToggle = { viewModel.setDeveloperOptions(it) },
+        )
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(scheme.onSurface.copy(alpha = 0.06f)),
+        )
+        HomeDeveloperRow(
+            icon = "bug",
+            title = tr("USB debugging"),
+            status = when {
+                !granted -> tr("Requires root")
+                state.developer.usbDebugging == null -> tr("Not checked yet")
+                state.developer.usbDebugging == true -> tr("Enabled")
+                else -> tr("Disabled")
+            },
+            checked = state.developer.usbDebugging == true,
+            enabled = state.developer.enabled == true &&
+                !state.developer.busy &&
+                state.developer.usbDebugging != null,
+            onToggle = { viewModel.setUsbDebugging(it) },
+        )
     }
 }
 
@@ -720,7 +992,7 @@ private fun HomeDeveloperRow(
                 .background(scheme.surfaceVariant.copy(alpha = 0.55f), MochiTheme.shapes.small),
             contentAlignment = Alignment.Center,
         ) {
-            MochiIonicon(icon, tint = scheme.onSurfaceVariant, modifier = Modifier.size(19.dp))
+            MochiLucideIcon(icon, tint = scheme.onSurfaceVariant, modifier = Modifier.size(19.dp))
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
@@ -741,7 +1013,7 @@ private fun HomeDeveloperRow(
 private fun HomeGridCard(
     modifier: Modifier,
     title: String,
-    summary: String,
+    summary: String? = null,
     icon: String,
     iconContainer: Color,
     iconContent: Color,
@@ -754,29 +1026,33 @@ private fun HomeGridCard(
 ) {
     val scheme = MochiTheme.colorScheme
     val textStyles = MochiTheme.textStyles
-    val shape = MochiTheme.shapes.extraLarge
+    val corner = MochiListDefaults.SectionCorner
+    val shape = rememberCardShape()
     val background = glassContainerColor()
+    val glow = rememberMochiGlowState()
+
     Column(
         modifier
-            .mochiNavSource(sourceKey, 28.dp, background)
-            .homeTileSurface()
-            .heightIn(min = 164.dp)
-            .clip(shape)
-            .clickable(onClick = onClick)
+            .mochiNavSource(sourceKey, corner, background)
+            .mochiPressDeform()
+            .homeTileSurface(shape)
+            .heightIn(min = 156.dp)
+            .mochiPressGlow(glow, shape)
+            .singleTap(onClick)
             .padding(16.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier
-                    .size(38.dp)
+                    .size(44.dp)
                     .background(iconContainer, MochiTheme.shapes.medium),
                 contentAlignment = Alignment.Center,
             ) {
-                MochiIonicon(
+                MochiLucideIcon(
                     icon,
                     style = MochiIconStyle.Filled,
                     tint = iconContent,
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(24.dp),
                 )
             }
             Spacer(Modifier.weight(1f))
@@ -788,17 +1064,19 @@ private fun HomeGridCard(
                 )
             }
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(14.dp))
         Text(title, style = textStyles.titleMedium)
-        Text(
-            summary,
-            style = textStyles.bodySmall,
-            color = scheme.onSurfaceVariant,
-            maxLines = if (action == null) 2 else 1,
-            modifier = Modifier.padding(top = 4.dp),
-        )
-        Spacer(Modifier.weight(1f))
+        if (summary != null) {
+            Text(
+                summary,
+                style = textStyles.bodySmall,
+                color = scheme.onSurfaceVariant,
+                maxLines = if (action == null) 2 else 1,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
         if (action != null) {
+            Spacer(Modifier.weight(1f))
             Spacer(Modifier.height(8.dp))
             action()
         }

@@ -10,6 +10,9 @@ import com.minosuko.kitsunebox.core.CrashStore
 import com.minosuko.kitsunebox.core.DiagLog
 import com.minosuko.kitsunebox.i18n.I18n
 import com.minosuko.kitsunebox.i18n.tr
+import kotlinx.coroutines.runBlocking
+import ui.feice.mochi.icons.MochiIconStyle
+import ui.feice.mochi.icons.MochiLucide
 
 class KitsuneBoxApplication : Application() {
 
@@ -44,6 +47,27 @@ class KitsuneBoxApplication : Application() {
             }
             previous?.uncaughtException(thread, throwable)
         }
+        warmUpIcons()
+    }
+
+    /**
+     * Decodes the Lucide vectors used by the shell, Home and the most common actions ahead of time on a
+     * background thread so the first frame of those screens does not wait on XML parsing.
+     */
+    private fun warmUpIcons() {
+        val context = applicationContext
+        Thread({
+            runCatching { runBlocking { MochiLucide.preload(context) } }
+            val names = listOf(
+                "house", "key", "settings", "shield-check", "box",
+                "file-text", "rotate-cw", "info", "circle-exclamation-point",
+                "code-xml", "copy", "chevron-right",
+            )
+            names.forEach { name ->
+                runCatching { MochiLucide.vector(context, name, MochiIconStyle.Outline) }
+                runCatching { MochiLucide.vector(context, name, MochiIconStyle.Filled) }
+            }
+        }, "icon-warmup").start()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {

@@ -65,7 +65,7 @@ import ui.feice.mochi.basic.MochiProgressRing
 import ui.feice.mochi.basic.MochiSwitch
 import ui.feice.mochi.basic.MochiTextField
 import ui.feice.mochi.basic.Text
-import ui.feice.mochi.icons.MochiIonicon
+import ui.feice.mochi.icons.MochiLucideIcon
 import ui.feice.mochi.icons.MochiIconStyle
 import ui.feice.mochi.list.MochiListRow
 import ui.feice.mochi.navigation.LocalMochiBottomBarInset
@@ -135,7 +135,7 @@ viewModel.installModuleZip(target.absolutePath) { onOpenActionLog() }
                     onClick = { if (!state.installingModule) pickZip.launch("*/*") },
                     navId = "manage.actions",
                     contentKey = "zip",
-                ) { MochiIonicon("archive", contentDescription = tr("Install from zip")) }
+                ) { MochiLucideIcon("archive", contentDescription = tr("Install from zip")) }
             }
         },
     ) {
@@ -159,7 +159,7 @@ viewModel.installModuleZip(target.absolutePath) { onOpenActionLog() }
                     style = MochiButtonStyle.Tonal,
                     size = 40.dp,
                     enabled = searchQuery.isNotEmpty(),
-                ) { MochiIonicon("close", style = MochiIconStyle.Filled, contentDescription = tr("Search")) }
+                ) { MochiLucideIcon("x", style = MochiIconStyle.Filled, contentDescription = tr("Search")) }
             }
         }
 
@@ -185,7 +185,7 @@ viewModel.installModuleZip(target.absolutePath) { onOpenActionLog() }
                     } else {
                         ui.error ?: tr("Install a module from the Modules Repo tab first")
                     },
-                    leading = { MochiIonicon("cube", style = MochiIconStyle.Filled) },
+                    leading = { MochiLucideIcon("box", style = MochiIconStyle.Filled) },
                 )
             }
         } else {
@@ -212,7 +212,7 @@ viewModel.installModuleZip(target.absolutePath) { onOpenActionLog() }
                     title = tr("Note"),
                     subtitle = ui.error,
                     destructive = true,
-                    leading = { MochiIonicon("alert-circle") },
+                    leading = { MochiLucideIcon("circle-exclamation-point") },
                 )
             }
         }
@@ -273,7 +273,7 @@ private fun ModuleManagerBanner(root: RootInfo?, total: Int, enabled: Int) {
                     .background(content.copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center,
             ) {
-                MochiIonicon("cube", style = MochiIconStyle.Filled, tint = content, size = 28.dp)
+                MochiLucideIcon("box", style = MochiIconStyle.Filled, tint = content, size = 28.dp)
             }
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
@@ -498,7 +498,7 @@ private fun ManagedModuleCard(
                                 style = MochiButtonStyle.Tonal,
                                 size = 44.dp,
                             ) {
-                                MochiIonicon("globe", style = MochiIconStyle.Filled)
+                                MochiLucideIcon("globe", style = MochiIconStyle.Filled)
                             }
                         }
                         if (module.hasAction) {
@@ -507,7 +507,7 @@ private fun ManagedModuleCard(
                                 style = MochiButtonStyle.Tonal,
                                 size = 44.dp,
                             ) {
-                                MochiIonicon("flash", style = MochiIconStyle.Filled)
+                                MochiLucideIcon("zap", style = MochiIconStyle.Filled)
                             }
                         }
                     }
@@ -518,8 +518,8 @@ private fun ManagedModuleCard(
                     style = MochiButtonStyle.Tonal,
                     size = 44.dp,
                 ) {
-                    MochiIonicon(
-                        if (module.pendingRemove) "refresh" else "trash",
+                    MochiLucideIcon(
+                        if (module.pendingRemove) "rotate-cw" else "trash",
                         style = MochiIconStyle.Filled,
                         tint = if (module.pendingRemove) scheme.primary else scheme.error,
                     )

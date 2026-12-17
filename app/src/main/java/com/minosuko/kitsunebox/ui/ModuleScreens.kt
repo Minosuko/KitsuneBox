@@ -48,7 +48,7 @@ import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiIconButton
 import ui.feice.mochi.basic.MochiTextField
 import ui.feice.mochi.basic.Text
-import ui.feice.mochi.icons.MochiIonicon
+import ui.feice.mochi.icons.MochiLucideIcon
 import ui.feice.mochi.list.MochiListCard
 import ui.feice.mochi.list.MochiListRow
 import ui.feice.mochi.list.mochiListSection
@@ -87,7 +87,7 @@ fun BuiltInRepoScreen(
                 style = MochiButtonStyle.Tonal,
                 size = 36.dp,
                 enabled = !bi.loadingIndex,
-            ) { MochiIonicon("refresh", contentDescription = tr("Refresh index")) }
+            ) { MochiLucideIcon("rotate-cw", contentDescription = tr("Refresh index")) }
         },
     ) {
 
@@ -116,7 +116,7 @@ fun BuiltInRepoScreen(
                     MochiListRow(
                         title = tr("All"),
                         subtitle = tr("{0} modules", bi.index.modules.size),
-                        leading = { MochiIonicon("apps", contentDescription = null) },
+                        leading = { MochiLucideIcon("layout-grid", contentDescription = null) },
                         onClick = { onOpenCategory("all") },
                     )
                 }
@@ -125,7 +125,7 @@ fun BuiltInRepoScreen(
                         MochiListRow(
                             title = tr(category.title),
                             subtitle = tr("{0} modules", modules.size),
-                            leading = { MochiIonicon(categoryIcon(category.id), contentDescription = null) },
+                            leading = { MochiLucideIcon(categoryIcon(category.id), contentDescription = null) },
                             onClick = { onOpenCategory(category.id) },
                         )
                     }
@@ -276,7 +276,7 @@ fun OnlineModuleSearchScreen(
                         MochiListRow(
                             title = tr("No modules found"),
                             subtitle = tr("Try a different keyword"),
-                            leading = { MochiIonicon("search") },
+                            leading = { MochiLucideIcon("search") },
                         )
                     }
                 }
@@ -302,7 +302,7 @@ viewModel.installModuleZip(file.path) { onOpenInstallLog() }
                     MochiListRow(
                         title = tr("Type a keyword to search"),
                         subtitle = tr("Search across the mmrl.dev repository for modules by name or description"),
-                        leading = { MochiIonicon("search") },
+                        leading = { MochiLucideIcon("search") },
                     )
                 }
             }

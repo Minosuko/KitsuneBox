@@ -25,14 +25,16 @@ import com.minosuko.kitsunebox.data.AppSettings
 import com.minosuko.kitsunebox.data.DarkMode
 import com.minosuko.kitsunebox.data.SeedColors
 import com.minosuko.kitsunebox.i18n.tr
+import java.util.Locale
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import ui.feice.mochi.basic.MochiDropdown
 import ui.feice.mochi.basic.MochiItem
 import ui.feice.mochi.basic.MochiSegmentedControl
+import ui.feice.mochi.basic.MochiSlider
 import ui.feice.mochi.basic.MochiSwitch
 import ui.feice.mochi.basic.Text
-import ui.feice.mochi.icons.MochiIonicon
+import ui.feice.mochi.icons.MochiLucideIcon
 import ui.feice.mochi.list.MochiListRow
 import ui.feice.mochi.list.mochiListSection
 import ui.feice.mochi.navigation.LocalMochiBottomBarInset
@@ -177,6 +179,28 @@ fun ThemeScreen(
                     trailing = { MochiSwitch(settings.predictiveBack, viewModel::setPredictiveBack) },
                 )
             }
+            row(key = "open-card-speed") {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                ) {
+                    Text(tr("Open card animation speed"), style = MochiTheme.textStyles.bodyLarge)
+                    Spacer(Modifier.height(10.dp))
+                    MochiSlider(
+                        value = settings.openCardAnimSpeed,
+                        onValueChange = viewModel::setOpenCardAnimSpeed,
+                        valueRange = 0.5f..2f,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        String.format(Locale.US, "%.1fx", settings.openCardAnimSpeed),
+                        style = MochiTheme.textStyles.footnote,
+                        color = MochiTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
         }
 
         mochiListSection(
@@ -199,7 +223,7 @@ fun ThemeScreen(
                         } else {
                             tr("Custom image selected")
                         },
-                        leading = { MochiIonicon("image") },
+                        leading = { MochiLucideIcon("image") },
                         onClick = { pickBackground.launch("image/*") },
                     )
                 }
@@ -207,7 +231,7 @@ fun ThemeScreen(
                     row(key = "background-stock") {
                         MochiListRow(
                             title = tr("Reset to stock"),
-                            leading = { MochiIonicon("refresh") },
+                            leading = { MochiLucideIcon("rotate-cw") },
                             onClick = { viewModel.useStockBackground() },
                         )
                     }
@@ -262,7 +286,7 @@ private fun ThemeColorDropdown(settings: AppSettings, onColor: (Long?) -> Unit) 
                 if (settings.monet) tr("Wallpaper colors") else labels[selected],
                 modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
             )
-            MochiIonicon("chevron-down", size = 16.dp)
+            MochiLucideIcon("chevron-down", size = 16.dp)
         }
     }
 }

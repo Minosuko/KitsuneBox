@@ -28,7 +28,7 @@ import com.minosuko.kitsunebox.BuildConfig
 import ui.feice.mochi.basic.MochiButton
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.Text
-import ui.feice.mochi.icons.MochiIonicon
+import ui.feice.mochi.icons.MochiLucideIcon
 import ui.feice.mochi.list.MochiListCard
 import ui.feice.mochi.list.MochiListRow
 import ui.feice.mochi.list.mochiListSection
@@ -113,7 +113,7 @@ fun AboutScreen(
                     title = tr("Project URL"),
                     value = tr("Open"),
                     chevron = true,
-                    leading = { MochiIonicon("logo-github") },
+                    leading = { MochiLucideIcon("git-branch") },
                     onClick = { open("https://github.com/Minosuko/KitsuneBox") },
                 )
             }
@@ -180,7 +180,7 @@ fun AboutScreen(
             row(key = "roottoolbox") {
                 MochiListRow(
                     title = "RootToolbox",
-                    leading = { MochiIonicon("logo-github") },
+                    leading = { MochiLucideIcon("git-branch") },
                     chevron = true,
                     onClick = { open("https://github.com/p90rushb666/RootToolbox") },
                 )
@@ -188,7 +188,7 @@ fun AboutScreen(
             row(key = "keyattestation") {
                 MochiListRow(
                     title = "KeyAttestation",
-                    leading = { MochiIonicon("logo-github") },
+                    leading = { MochiLucideIcon("git-branch") },
                     chevron = true,
                     onClick = { open("https://github.com/vvb2060/KeyAttestation") },
                 )
@@ -196,7 +196,7 @@ fun AboutScreen(
             row(key = "mochi") {
                 MochiListRow(
                     title = "mochi-compose",
-                    leading = { MochiIonicon("logo-github") },
+                    leading = { MochiLucideIcon("git-branch") },
                     chevron = true,
                     onClick = { open("https://github.com/feice11/mochi-compose") },
                 )

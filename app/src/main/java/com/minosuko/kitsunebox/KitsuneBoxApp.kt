@@ -65,7 +65,11 @@ import com.minosuko.kitsunebox.ui.AboutScreen
 import com.minosuko.kitsunebox.ui.BackupScreen
 import com.minosuko.kitsunebox.ui.KeyboxUpdateScreen
 import com.minosuko.kitsunebox.ui.DexoptScreen
+import com.minosuko.kitsunebox.ui.PifScreen
+import com.minosuko.kitsunebox.ui.PifFingerprintDevicesScreen
+import com.minosuko.kitsunebox.ui.PifFingerprintDeviceScreen
 import com.minosuko.kitsunebox.ui.DiagnosticsScreen
+import com.minosuko.kitsunebox.ui.DeviceScreen
 import com.minosuko.kitsunebox.ui.EnvironmentScreen
 import com.minosuko.kitsunebox.ui.HomeScreen
 import com.minosuko.kitsunebox.ui.InstallPreviewScreen
@@ -114,15 +118,19 @@ import androidx.compose.animation.togetherWith
 import ui.feice.mochi.effect.glass.mochiBackdropSource
 import ui.feice.mochi.effect.overscroll.ProvideMochiOverscroll
 import ui.feice.mochi.icons.MochiIconStyle
-import ui.feice.mochi.icons.MochiIonicon
+import ui.feice.mochi.icons.MochiLucide
+import ui.feice.mochi.icons.MochiLucideIcon
 import ui.feice.mochi.navigation.LocalMochiBottomBarInset
 import ui.feice.mochi.navigation.MochiBackButton
 import ui.feice.mochi.navigation.MochiNavDefaults
+import ui.feice.mochi.navigation.MochiNavSpec
 import ui.feice.mochi.navigation.MochiNavHost
 import ui.feice.mochi.navigation.rememberMochiNavigator
 import ui.feice.mochi.theme.MochiDefaults
 import ui.feice.mochi.theme.MochiTheme
+import ui.feice.mochi.theme.ProvideMochiIcons
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /** Duration of the bottom nav bar slide in/out when a module WebUI opens or closes. */
 private const val NAV_BAR_SLIDE_MS = 160
@@ -130,21 +138,25 @@ private val CardOpenEasing = CubicBezierEasing(0.18f, 0.82f, 0.25f, 1f)
 private val CardCloseEasing = CubicBezierEasing(0.42f, 0f, 0.28f, 1f)
 
 @Composable
-private fun subpageMotion() = MochiNavDefaults.spec(
-    open = tween(durationMillis = 245, easing = CardOpenEasing),
-    close = tween(durationMillis = 205, easing = CardCloseEasing),
-    cancel = tween(durationMillis = 190),
-    underScale = 1f,
-    backScale = 1f,
-    scrim = Color.Transparent,
-    backdrop = Color.Transparent,
-    push = tween(durationMillis = 230),
-    pushBackdrop = Color.Transparent,
-    openMove = tween(durationMillis = 245, easing = CardOpenEasing),
-    closeMove = tween(durationMillis = 205, easing = CardCloseEasing),
-)
+private fun subpageMotion(speed: Float = 1f): MochiNavSpec {
+    val multiplier = speed.coerceIn(0.5f, 2f)
+    return MochiNavDefaults.spec(
+        open = tween(durationMillis = (205f / multiplier).roundToInt(), easing = CardOpenEasing),
+        close = tween(durationMillis = (175f / multiplier).roundToInt(), easing = CardCloseEasing),
+        cancel = tween(durationMillis = (160f / multiplier).roundToInt()),
+        underScale = 1f,
+        backScale = 1f,
+        scrim = Color.Transparent,
+        backdrop = Color.Transparent,
+        push = tween(durationMillis = (195f / multiplier).roundToInt()),
+        pushBackdrop = Color.Transparent,
+        openMove = tween(durationMillis = (205f / multiplier).roundToInt(), easing = CardOpenEasing),
+        closeMove = tween(durationMillis = (175f / multiplier).roundToInt(), easing = CardCloseEasing),
+    )
+}
 
 private const val RouteHome = "home"
+private const val RouteDevice = "device"
 private const val RouteEnvironment = "environment"
 private const val RouteModule = "module"
 private const val RouteTarget = "target"
@@ -159,6 +171,9 @@ private const val RouteModuleCategory = "module-category"
 private const val RouteModuleDetail = "module-detail"
 private const val RouteModuleDownloads = "module-downloads"
 private const val RouteDexopt = "dexopt"
+private const val RoutePif = "pif"
+private const val RoutePifFingerprint = "pif-fingerprint"
+private const val RoutePifFingerprintDevice = "pif-fingerprint-device"
 private const val RouteKeys = "keys"
 private const val RoutePreview = "preview"
 private const val RouteLanguage = "language"
@@ -175,6 +190,7 @@ private const val RouteRkp = "rkp"
 private const val RouteKeyboxUpdate = "keybox-update"
 
 // Source key for the open transition (mochiNavSource); must match the marker on the HomeScreen card.
+private const val SourceDevice = "home/device"
 private const val SourceEnvironment = "home/environment"
 private const val SourceModule = "home/module"
 private const val SourceCurrentKeybox = "home/current-keybox"
@@ -182,12 +198,14 @@ private const val SourceDiagnostics = "home/diagnostics"
 private const val SourceAttestation = "home/attestation"
 private const val SourceModuleUpdates = "home/module-updates"
 private const val SourceDexopt = "home/dexopt"
+private const val SourcePif = "home/pif"
 
 @Composable
 fun KitsuneBoxApp(viewModel: AppViewModel) {
     val settings by viewModel.settings.collectAsState()
 
     KitsuneTheme(settings) { backdrop ->
+      ProvideMochiIcons(MochiLucide.Provider) {
         val toast = rememberMochiToastState()
         val context = LocalContext.current
         val state by viewModel.state.collectAsState()
@@ -241,28 +259,28 @@ fun KitsuneBoxApp(viewModel: AppViewModel) {
         val tabItems = persistentListOf(
             MochiTabItem(
                 label = tr("Keybox"),
-                selectedIcon = { tint -> MochiIonicon("key", style = MochiIconStyle.Filled, tint = tint) },
-                icon = { tint -> MochiIonicon("key", tint = tint) },
+                selectedIcon = { tint -> MochiLucideIcon("key", style = MochiIconStyle.Filled, tint = tint) },
+                icon = { tint -> MochiLucideIcon("key", tint = tint) },
             ),
             MochiTabItem(
                 label = tr("Modules Repo"),
-                selectedIcon = { tint -> MochiIonicon("archive", style = MochiIconStyle.Filled, tint = tint) },
-                icon = { tint -> MochiIonicon("archive", tint = tint) },
+                selectedIcon = { tint -> MochiLucideIcon("archive", style = MochiIconStyle.Filled, tint = tint) },
+                icon = { tint -> MochiLucideIcon("archive", tint = tint) },
             ),
             MochiTabItem(
                 label = tr("Home"),
-                selectedIcon = { tint -> MochiIonicon("home", style = MochiIconStyle.Filled, tint = tint) },
-                icon = { tint -> MochiIonicon("home", tint = tint) },
+                selectedIcon = { tint -> MochiLucideIcon("house", style = MochiIconStyle.Filled, tint = tint) },
+                icon = { tint -> MochiLucideIcon("house", tint = tint) },
             ),
             MochiTabItem(
                 label = tr("Manage Module"),
-                selectedIcon = { tint -> MochiIonicon("cube", style = MochiIconStyle.Filled, tint = tint) },
-                icon = { tint -> MochiIonicon("cube", tint = tint) },
+                selectedIcon = { tint -> MochiLucideIcon("box", style = MochiIconStyle.Filled, tint = tint) },
+                icon = { tint -> MochiLucideIcon("box", tint = tint) },
             ),
             MochiTabItem(
                 label = tr("Settings"),
-                selectedIcon = { tint -> MochiIonicon("settings", style = MochiIconStyle.Filled, tint = tint) },
-                icon = { tint -> MochiIonicon("settings", tint = tint) },
+                selectedIcon = { tint -> MochiLucideIcon("settings", style = MochiIconStyle.Filled, tint = tint) },
+                icon = { tint -> MochiLucideIcon("settings", tint = tint) },
             ),
         )
 
@@ -402,6 +420,7 @@ fun KitsuneBoxApp(viewModel: AppViewModel) {
             }
             MochiToastHost(toast)
         }
+      }
     }
 }
 
@@ -429,7 +448,7 @@ private fun SubScreenCover(
     }
 }
 
-/** The five tabs, shared by both crossfade branches (with and without the sheet-glass override). */
+/** The tabs, shared by both crossfade branches (with and without the sheet-glass override). */
 @Composable
 private fun TabScreen(
     tab: Int,
@@ -568,7 +587,7 @@ private fun HomeTab(
     MochiNavHost(
         nav,
         Modifier.fillMaxSize().then(if (nav.canPop) Modifier else mainPageSwipe),
-        spec = subpageMotion(),
+        spec = subpageMotion(settings.openCardAnimSpeed),
         predictiveBack = settings.predictiveBack,
     ) { route ->
         SubScreenCover(route != RouteHome, settings.customBackground, settings.backgroundPath, settings.backgroundGradient) {
@@ -577,6 +596,7 @@ private fun HomeTab(
             RouteHome -> HomeScreen(
                 state = state,
                 viewModel = viewModel,
+                onOpenDevice = { nav.push(RouteDevice, from = SourceDevice) },
                 onOpenEnvironment = { nav.push(RouteEnvironment, from = SourceEnvironment) },
                 onOpenModule = { nav.push(RouteModule, from = SourceModule) },
                 onOpenCurrentKeybox = { nav.push(RouteModule, from = SourceCurrentKeybox) },
@@ -586,8 +606,10 @@ private fun HomeTab(
                 // back returns straight to Home instead of switching to the Modules Repo tab.
                 onOpenModuleUpdates = { nav.push(RouteModuleUpdates, from = SourceModuleUpdates) },
                 onOpenDexopt = { nav.push(RouteDexopt, from = SourceDexopt) },
+                onOpenPif = { nav.push(RoutePif, from = SourcePif) },
             )
 
+            RouteDevice -> DeviceScreen(state = state, navigationIcon = back)
             RouteEnvironment -> EnvironmentScreen(state, viewModel, back)
             RouteModule -> ModuleScreen(
                 state = state,
@@ -600,6 +622,25 @@ private fun HomeTab(
             RouteBackup -> BackupScreen(state, viewModel, back, showToast)
             RouteAttestation -> AttestationScreen(state, settings, viewModel, back, showToast)
             RouteDexopt -> DexoptScreen(state, viewModel, back, showToast)
+            RoutePif -> PifScreen(
+                state = state,
+                viewModel = viewModel,
+                navigationIcon = back,
+                showToast = showToast,
+                onOpenFingerprint = { nav.push(RoutePifFingerprint) },
+            )
+            RoutePifFingerprint -> PifFingerprintDevicesScreen(
+                state = state,
+                viewModel = viewModel,
+                navigationIcon = back,
+                onOpenCustom = {
+                    viewModel.setPifCustomSelected(true)
+                    val codename = state.pif.google.selectedDevice
+                        ?: state.pif.google.devices.firstOrNull()?.codename
+                        ?: "custom"
+                    nav.push("$RoutePifFingerprintDevice:$codename")
+                },
+            )
             RouteTarget -> TargetScreen(state, viewModel, back, showToast)
             RouteDiagnostics -> DiagnosticsScreen(state, viewModel, back, showToast)
             RouteModuleUpdates -> ModuleUpdateScreen(
@@ -616,6 +657,16 @@ private fun HomeTab(
                 onClose = { nav.pop() },
             )
             RouteAbout -> AboutScreen(state, viewModel, back)
+            else -> {
+                if (route.startsWith("$RoutePifFingerprintDevice:")) {
+                    PifFingerprintDeviceScreen(
+                        state = state,
+                        viewModel = viewModel,
+                        codename = route.substringAfter(":"),
+                        navigationIcon = back,
+                    )
+                }
+            }
         }
     }
 }
@@ -635,7 +686,7 @@ private fun CatalogTab(
     MochiNavHost(
         nav,
         Modifier.fillMaxSize().then(if (nav.canPop) Modifier else mainPageSwipe),
-        spec = subpageMotion(),
+        spec = subpageMotion(settings.openCardAnimSpeed),
         predictiveBack = settings.predictiveBack,
     ) { route ->
         SubScreenCover(route != RouteModuleCatalog, settings.customBackground, settings.backgroundPath, settings.backgroundGradient) {
@@ -769,7 +820,7 @@ private fun KeysTab(
     MochiNavHost(
         nav,
         Modifier.fillMaxSize().then(if (nav.canPop) Modifier else mainPageSwipe),
-        spec = subpageMotion(),
+        spec = subpageMotion(settings.openCardAnimSpeed),
         predictiveBack = settings.predictiveBack,
     ) { route ->
         SubScreenCover(route != RouteKeys, settings.customBackground, settings.backgroundPath, settings.backgroundGradient) {
@@ -819,7 +870,7 @@ private fun ManageModuleTab(
     MochiNavHost(
         nav,
         Modifier.fillMaxSize().then(if (nav.canPop) Modifier else mainPageSwipe),
-        spec = subpageMotion(),
+        spec = subpageMotion(settings.openCardAnimSpeed),
         predictiveBack = settings.predictiveBack,
     ) { route ->
         SubScreenCover(route != RouteManageModule, settings.customBackground, settings.backgroundPath, settings.backgroundGradient) {
@@ -928,7 +979,7 @@ private fun SettingsTab(
     MochiNavHost(
         nav,
         Modifier.fillMaxSize().then(if (nav.canPop) Modifier else mainPageSwipe),
-        spec = subpageMotion(),
+        spec = subpageMotion(settings.openCardAnimSpeed),
         predictiveBack = predictiveBack,
     ) { route ->
         SubScreenCover(route != RouteSettings, settings.customBackground, settings.backgroundPath, settings.backgroundGradient) {
@@ -956,6 +1007,7 @@ private fun SettingsTab(
 
 private fun titleFor(route: String): String = when (route) {
     RouteHome -> "KitsuneBox"
+    RouteDevice -> tr("Device")
     RouteEnvironment -> tr("Environment")
     RouteModule -> "Tricky Store"
     RouteTarget -> tr("Target")
@@ -974,6 +1026,7 @@ private fun titleFor(route: String): String = when (route) {
     RouteTheme -> tr("Theme")
     RouteRkp -> tr("RKP")
     RouteKeyboxUpdate -> tr("Keybox update")
+    RoutePifFingerprint -> tr("Fingerprint")
     RouteBuiltInRepo -> tr("Built-in repo")
     RouteOnlineSearch -> tr("Online Modules")
     RouteInstallLog -> tr("Install log")
@@ -981,6 +1034,7 @@ private fun titleFor(route: String): String = when (route) {
     RouteModulesSettings -> tr("Modules settings")
     RouteManageModule -> tr("Manage Module")
     else -> when {
+        route.startsWith("$RoutePifFingerprintDevice:") -> tr("Custom fingerprint")
         route.startsWith("$RouteModuleDetail:") -> tr("Module")
         route.startsWith("$RouteWebUi:") -> tr("WebUI")
         route.startsWith("$RouteModuleCategory:") -> tr("Module Downloads")

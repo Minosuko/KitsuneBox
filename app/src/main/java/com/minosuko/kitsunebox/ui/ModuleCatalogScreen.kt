@@ -50,7 +50,7 @@ import ui.feice.mochi.basic.MochiProgressRing
 import ui.feice.mochi.basic.MochiSwitch
 import ui.feice.mochi.basic.MochiTextField
 import ui.feice.mochi.basic.Text
-import ui.feice.mochi.icons.MochiIonicon
+import ui.feice.mochi.icons.MochiLucideIcon
 import ui.feice.mochi.icons.MochiIconStyle
 import ui.feice.mochi.list.MochiListCard
 import ui.feice.mochi.list.MochiListRow
@@ -144,17 +144,17 @@ fun ModuleCatalogScreen(
                     onClick = { viewModel.refreshCatalogIndex() },
                     navId = "repo.actions",
                     contentKey = "refresh",
-                ) { MochiIonicon("refresh", contentDescription = tr("Refresh index")) }
+                ) { MochiLucideIcon("rotate-cw", contentDescription = tr("Refresh index")) }
                 MochiBarGroupItem(
                     onClick = onOpenBuiltInRepo,
                     navId = "repo.actions",
                     contentKey = "builtin",
-                ) { MochiIonicon("cube", contentDescription = tr("Built-in repo")) }
+                ) { MochiLucideIcon("box", contentDescription = tr("Built-in repo")) }
                 MochiBarGroupItem(
                     onClick = onOpenModulesSettings,
                     navId = "repo.actions",
                     contentKey = "settings",
-                ) { MochiIonicon("settings", contentDescription = tr("Modules settings")) }
+                ) { MochiLucideIcon("settings", contentDescription = tr("Modules settings")) }
             }
         },
         listState = listState,
@@ -178,7 +178,7 @@ fun ModuleCatalogScreen(
                     onClick = { viewModel.searchOnlineModules(query) },
                     style = MochiButtonStyle.Tonal,
                     size = 40.dp,
-                ) { MochiIonicon("search", contentDescription = tr("Search")) }
+                ) { MochiLucideIcon("search", contentDescription = tr("Search")) }
             }
         }
 
@@ -210,7 +210,7 @@ fun ModuleCatalogScreen(
                         MochiListRow(
                             title = tr("No modules found"),
                             subtitle = tr("Try a different keyword"),
-                            leading = { MochiIonicon("search") },
+                            leading = { MochiLucideIcon("search") },
                         )
                     }
                 }
@@ -303,7 +303,7 @@ viewModel.installModuleZip(file.path) { onOpenInstallLog() }
                     title = tr("Note"),
                     subtitle = ui.error,
                     destructive = true,
-                    leading = { MochiIonicon("alert-circle") },
+                    leading = { MochiLucideIcon("circle-exclamation-point") },
                 )
             }
         }
@@ -538,8 +538,8 @@ fun ModuleCardRow(
                         modifier = Modifier.fillMaxSize(),
                     )
                 } else {
-                    MochiIonicon(
-                        if (module.category.isNotBlank()) "cube" else "apps",
+                    MochiLucideIcon(
+                        if (module.category.isNotBlank()) "box" else "layout-grid",
                         style = MochiIconStyle.Filled,
                         size = 32.dp,
                         tint = scheme.onSurfaceVariant,
@@ -627,13 +627,13 @@ fun ModuleCardRow(
         ) {
             when {
                 progress != null -> MochiIconButton(onClick = onCancel, style = MochiButtonStyle.Tonal, size = 44.dp) {
-                    MochiIonicon("close", style = MochiIconStyle.Filled, contentDescription = tr("Cancel"))
+                    MochiLucideIcon("x", style = MochiIconStyle.Filled, contentDescription = tr("Cancel"))
                 }
                 file != null -> MochiIconButton(onClick = { onInstall(file) }, style = MochiButtonStyle.Filled, size = 44.dp) {
-                    MochiIonicon("flash", style = MochiIconStyle.Filled, contentDescription = tr("Install"))
+                    MochiLucideIcon("zap", style = MochiIconStyle.Filled, contentDescription = tr("Install"))
                 }
                 else -> MochiIconButton(onClick = onDownload, style = MochiButtonStyle.Filled, enabled = canDownload, size = 44.dp) {
-                    MochiIonicon("download", style = MochiIconStyle.Filled, contentDescription = tr("Download"))
+                    MochiLucideIcon("download", style = MochiIconStyle.Filled, contentDescription = tr("Download"))
                 }
             }
         }
@@ -710,7 +710,7 @@ fun ModuleDetailScreen(
                                 modifier = Modifier.size(72.dp),
                             )
                         } else {
-                            MochiIonicon(
+                            MochiLucideIcon(
                                 categoryIcon(module.category),
                                 style = MochiIconStyle.Filled,
                                 tint = scheme.onPrimaryContainer,
@@ -789,25 +789,25 @@ viewModel.installModuleZip(file.path) { onOpenInstallLog() }
                 MochiListRow(
                     title = tr("Module ID"),
                     subtitle = module.id,
-                    leading = { MochiIonicon("barcode") },
+                    leading = { MochiLucideIcon("barcode") },
                 )
                 MochiListRow(
                     title = tr("Category"),
                     subtitle = if (module.category.isNotBlank()) module.category else tr("Uncategorized"),
-                    leading = { MochiIonicon("folder") },
+                    leading = { MochiLucideIcon("folder") },
                 )
                 if (version != null) {
                     MochiListRow(
                         title = tr("Version"),
                         subtitle = version,
-                        leading = { MochiIonicon("git-compare") },
+                        leading = { MochiLucideIcon("git-compare") },
                     )
                 }
                 if (size != null && size > 0) {
                     MochiListRow(
                         title = tr("Size"),
                         subtitle = formatBytes(size),
-                        leading = { MochiIonicon("cube") },
+                        leading = { MochiLucideIcon("box") },
                     )
                 }
             }
@@ -818,7 +818,7 @@ viewModel.installModuleZip(file.path) { onOpenInstallLog() }
             MochiListRow(
                 title = tr("Open Web"),
                 subtitle = tr("Launch this module's built-in web interface"),
-                leading = { MochiIonicon("globe") },
+                leading = { MochiLucideIcon("globe") },
                 chevron = true,
                 onClick = { onOpenWebUi(module) },
             )
@@ -830,7 +830,7 @@ viewModel.installModuleZip(file.path) { onOpenInstallLog() }
                     title = tr("Note"),
                     subtitle = release.error,
                     destructive = true,
-                    leading = { MochiIonicon("alert-circle") },
+                    leading = { MochiLucideIcon("circle-exclamation-point") },
                 )
             }
         }
@@ -1003,7 +1003,7 @@ fun ModulesSettingsScreen(
                 MochiListRow(
                     title = tr("Downloads"),
                     subtitle = tr("Manage downloaded module packages"),
-                    leading = { MochiIonicon("folder-open") },
+                    leading = { MochiLucideIcon("folder-open") },
                     chevron = true,
                     onClick = onOpenDownloads,
                 )
@@ -1017,7 +1017,7 @@ fun ModulesSettingsScreen(
                         else -> tr("Bundled copy; not yet updated online")
                     },
                     value = tr(ui.indexSource),
-                    leading = { MochiIonicon("server") },
+                    leading = { MochiLucideIcon("server") },
                     chevron = true,
                     onClick = onOpenIndexSource,
                 )
@@ -1050,7 +1050,7 @@ fun IndexSourceScreen(
                 onClick = { viewModel.refreshCatalogIndex() },
                 style = MochiButtonStyle.Tonal,
                 size = 36.dp,
-            ) { MochiIonicon("refresh", contentDescription = tr("Refresh index")) }
+            ) { MochiLucideIcon("rotate-cw", contentDescription = tr("Refresh index")) }
         },
     ) {
         // List of selectable online sources, each with an on/off switch.
@@ -1092,7 +1092,7 @@ fun IndexSourceScreen(
                         ui.indexAt > 0 -> tr("Updated {0}", formatDateTime(ui.indexAt))
                         else -> tr("Bundled copy; not yet updated online")
                     },
-                    leading = { MochiIonicon("cube") },
+                    leading = { MochiLucideIcon("box") },
                 )
             }
         }
@@ -1126,13 +1126,13 @@ fun categoryIcon(id: String): String {
     return when (key) {
         "root", "magisk", "kernelsu", "apatch" -> "key"
         "zygisk" -> "git-branch"
-        "lsposed" -> "cube"
-        "hide" -> "lock-closed"
+        "lsposed" -> "box"
+        "hide" -> "lock"
         "meta", "mount" -> "layers"
-        "tee" -> "shield-checkmark"
+        "tee" -> "shield-check"
         "ad", "adblocking and hosts files" -> "ban"
-        "boot", "boot animation" -> "flash"
+        "boot", "boot animation" -> "zap"
         "system", "management" -> "folder-open"
-        else -> "apps"
+        else -> "layout-grid"
     }
 }

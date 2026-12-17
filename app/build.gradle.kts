@@ -22,8 +22,8 @@ android {
         applicationId = "com.minosuko.kitsunebox"
         minSdk = 29
         targetSdk = 36
-        versionCode = 16
-        versionName = "3.3.0"
+        versionCode = 17
+        versionName = "3.4.0"
     }
 
     signingConfigs {
@@ -100,9 +100,9 @@ implementation("androidx.core:core-splashscreen:1.0.1")
     implementation("com.materialkolor:material-color-utilities:4.1.1")
 
     // mochi-compose component library (iOS-style Compose theme + components)
-    implementation("io.github.feice11:mochi-compose:0.2.0")
-    implementation("io.github.feice11:mochi-icons:0.2.0")
-    implementation("io.github.feice11:mochi-ios:0.2.0")
+    implementation("io.github.feice11:mochi-compose:0.5.0")
+    implementation("io.github.feice11:mochi-icons:0.5.0")
+    implementation("io.github.feice11:mochi-ios:0.5.0")
 
     // Network image loading for module thumbnails (magiskmodule.com /api/modules `thumbnail` field)
     implementation("io.coil-kt.coil3:coil-compose:3.2.0")

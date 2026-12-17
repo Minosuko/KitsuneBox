@@ -31,7 +31,7 @@ import ui.feice.mochi.basic.MochiSegmentedControl
 import ui.feice.mochi.basic.MochiSwitch
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.Text
-import ui.feice.mochi.icons.MochiIonicon
+import ui.feice.mochi.icons.MochiLucideIcon
 import ui.feice.mochi.list.MochiListRow
 import ui.feice.mochi.list.mochiListSection
 import ui.feice.mochi.navigation.LocalMochiBottomBarInset
@@ -69,7 +69,7 @@ fun SettingsScreen(
                     title = tr("Language"),
                     value = currentLanguageName(),
                     chevron = true,
-                    leading = { MochiIonicon("language") },
+                    leading = { MochiLucideIcon("languages") },
                     onClick = onOpenLanguage,
                 )
             }
@@ -86,7 +86,7 @@ fun SettingsScreen(
             row(key = "theme") {
                 MochiListRow(
                     title = tr("Theme"),
-                    leading = { MochiIonicon("color-palette") },
+                    leading = { MochiLucideIcon("palette") },
                     chevron = true,
                     onClick = onOpenTheme,
                 )
@@ -97,7 +97,7 @@ fun SettingsScreen(
             row(key = "target") {
                 MochiListRow(
                     title = tr("Target"),
-                    leading = { MochiIonicon("locate") },
+                    leading = { MochiLucideIcon("locate") },
                     chevron = true,
                     onClick = onOpenTargets,
                 )
@@ -105,7 +105,7 @@ fun SettingsScreen(
             row(key = "keybox-update") {
                 MochiListRow(
                     title = tr("Keybox update"),
-                    leading = { MochiIonicon("refresh") },
+                    leading = { MochiLucideIcon("rotate-cw") },
                     chevron = true,
                     onClick = onOpenKeyboxUpdate,
                 )
@@ -113,7 +113,7 @@ fun SettingsScreen(
             row(key = "rkp") {
                 MochiListRow(
                     title = tr("RKP"),
-                    leading = { MochiIonicon("hardware-chip") },
+                    leading = { MochiLucideIcon("cpu") },
                     chevron = true,
                     onClick = onOpenRkp,
                 )
@@ -141,13 +141,13 @@ fun SettingsScreen(
                             onClick = { viewModel.setKeepBackups(settings.keepBackups - 1) },
                             style = MochiButtonStyle.Tonal,
                             size = 36.dp,
-                        ) { MochiIonicon("remove", contentDescription = tr("Decrease")) }
+                        ) { MochiLucideIcon("minus", contentDescription = tr("Decrease")) }
                         Text(tr("{0} items", settings.keepBackups), style = MochiTheme.textStyles.bodyLarge)
                         MochiIconButton(
                             onClick = { viewModel.setKeepBackups(settings.keepBackups + 1) },
                             style = MochiButtonStyle.Tonal,
                             size = 36.dp,
-                        ) { MochiIonicon("add", contentDescription = tr("Increase")) }
+                        ) { MochiLucideIcon("plus", contentDescription = tr("Increase")) }
                     }
                 }
             }
@@ -261,7 +261,7 @@ fun SettingsScreen(
                 MochiListRow(
                     title = tr("KitsuneBox"),
                     subtitle = tr("Version {0}", BuildConfig.VERSION_NAME),
-                    leading = { MochiIonicon("information-circle") },
+                    leading = { MochiLucideIcon("info") },
                     value = tr("View"),
                     chevron = true,
                     onClick = onOpenAbout,

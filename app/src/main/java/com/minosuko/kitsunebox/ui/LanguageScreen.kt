@@ -9,7 +9,7 @@ import com.minosuko.kitsunebox.AppViewModel
 import com.minosuko.kitsunebox.i18n.AppLanguage
 import com.minosuko.kitsunebox.i18n.I18n
 import com.minosuko.kitsunebox.i18n.tr
-import ui.feice.mochi.icons.MochiIonicon
+import ui.feice.mochi.icons.MochiLucideIcon
 import ui.feice.mochi.list.MochiListRow
 import ui.feice.mochi.list.mochiListSection
 import ui.feice.mochi.navigation.LocalMochiBottomBarInset
@@ -30,7 +30,7 @@ fun LanguageScreen(
             row(key = "system") {
                 MochiListRow(
                     title = tr("Follow system"),
-                    leading = { MochiIonicon("phone-portrait") },
+                    leading = { MochiLucideIcon("smartphone") },
                     checked = I18n.language == AppLanguage.SYSTEM,
                     onClick = { viewModel.setLanguage(AppLanguage.SYSTEM) },
                 )
@@ -38,7 +38,7 @@ fun LanguageScreen(
             row(key = "english") {
                 MochiListRow(
                     title = "English",
-                    leading = { MochiIonicon("language") },
+                    leading = { MochiLucideIcon("languages") },
                     checked = I18n.language == AppLanguage.ENGLISH,
                     onClick = { viewModel.setLanguage(AppLanguage.ENGLISH) },
                 )
@@ -46,7 +46,7 @@ fun LanguageScreen(
             row(key = "chinese") {
                 MochiListRow(
                     title = "简体中文",
-                    leading = { MochiIonicon("language") },
+                    leading = { MochiLucideIcon("languages") },
                     checked = I18n.language == AppLanguage.CHINESE,
                     onClick = { viewModel.setLanguage(AppLanguage.CHINESE) },
                 )
@@ -54,7 +54,7 @@ fun LanguageScreen(
             row(key = "traditional") {
                 MochiListRow(
                     title = "繁體中文",
-                    leading = { MochiIonicon("language") },
+                    leading = { MochiLucideIcon("languages") },
                     checked = I18n.language == AppLanguage.TRADITIONAL_CHINESE,
                     onClick = { viewModel.setLanguage(AppLanguage.TRADITIONAL_CHINESE) },
                 )
@@ -62,7 +62,7 @@ fun LanguageScreen(
             row(key = "vietnamese") {
                 MochiListRow(
                     title = "Tiếng Việt",
-                    leading = { MochiIonicon("language") },
+                    leading = { MochiLucideIcon("languages") },
                     checked = I18n.language == AppLanguage.VIETNAMESE,
                     onClick = { viewModel.setLanguage(AppLanguage.VIETNAMESE) },
                 )
@@ -70,7 +70,7 @@ fun LanguageScreen(
             row(key = "spanish") {
                 MochiListRow(
                     title = "Español",
-                    leading = { MochiIonicon("language") },
+                    leading = { MochiLucideIcon("languages") },
                     checked = I18n.language == AppLanguage.SPANISH,
                     onClick = { viewModel.setLanguage(AppLanguage.SPANISH) },
                 )

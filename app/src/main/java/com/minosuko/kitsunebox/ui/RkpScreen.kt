@@ -20,7 +20,7 @@ import ui.feice.mochi.basic.MochiButton
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiTextField
 import ui.feice.mochi.basic.Text
-import ui.feice.mochi.icons.MochiIonicon
+import ui.feice.mochi.icons.MochiLucideIcon
 import ui.feice.mochi.list.MochiListRow
 import ui.feice.mochi.list.mochiListSection
 import ui.feice.mochi.navigation.LocalMochiBottomBarInset
@@ -122,13 +122,13 @@ fun RkpScreen(
                     title = tr("Imported signing keybox"),
                     value = settings.rkpSigningKeyboxPath?.substringAfterLast('/') ?: tr("None"),
                     subtitle = settings.rkpSigningKeyboxPath,
-                    leading = { MochiIonicon("key") },
+                    leading = { MochiLucideIcon("key") },
                 )
             }
             row(key = "signing-import") {
                 MochiListRow(
                     title = tr("Choose file"),
-                    leading = { MochiIonicon("cloud-download") },
+                    leading = { MochiLucideIcon("cloud-download") },
                     chevron = true,
                     onClick = { pickKeybox.launch("*/*") },
                 )

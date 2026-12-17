@@ -60,7 +60,7 @@ import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.basic.MochiProgressRing
 import ui.feice.mochi.basic.MochiStepSlider
 import ui.feice.mochi.basic.Text
-import ui.feice.mochi.icons.MochiIonicon
+import ui.feice.mochi.icons.MochiLucideIcon
 import ui.feice.mochi.list.MochiListRow
 import ui.feice.mochi.list.mochiListSection
 import ui.feice.mochi.navigation.LocalMochiBottomBarInset
@@ -238,7 +238,7 @@ MochiLazyCompactTitleScaffold(
                     )
                     Spacer(Modifier.height(12.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        MochiIonicon(ui.mode.iconName)
+                        MochiLucideIcon(ui.mode.iconName)
                         Spacer(Modifier.width(6.dp))
                         Text(ui.mode.label, style = MochiTheme.textStyles.bodyLarge)
                     }
@@ -273,7 +273,7 @@ MochiLazyCompactTitleScaffold(
                     )
                     Spacer(Modifier.height(12.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        MochiIonicon(ui.threads.iconName)
+                        MochiLucideIcon(ui.threads.iconName)
                         Spacer(Modifier.width(6.dp))
                         Text(ui.threads.label, style = MochiTheme.textStyles.bodyLarge)
                     }
@@ -430,7 +430,7 @@ private fun LazyListScope.DexoptStatusCard(
             MochiListRow(
                 title = tr("Not started"),
                 subtitle = tr("Choose scope, mode, and threads, then tap \"Start compiling\" at the top."),
-                leading = { MochiIonicon("cube") },
+                leading = { MochiLucideIcon("box") },
             )
         }
 
@@ -550,7 +550,7 @@ private fun LazyListScope.finishedItem(
                 title = saved.labels[pkg] ?: pkg,
                 subtitle = error,
                 destructive = true,
-                leading = { MochiIonicon("alert-circle") },
+                leading = { MochiLucideIcon("circle-exclamation-point") },
             )
         }
     }
@@ -558,16 +558,16 @@ private fun LazyListScope.finishedItem(
 
 private val DexoptMode.iconName: String
     get() = when (this) {
-        DexoptMode.QUICKEN -> "flash-outline"
+        DexoptMode.QUICKEN -> "zap"
         DexoptMode.SPEED_PROFILE -> "flame"
-        DexoptMode.SPEED -> "speedometer"
+        DexoptMode.SPEED -> "gauge"
     }
 
 private val DexoptThreads.iconName: String
     get() = when (this) {
         DexoptThreads.SYSTEM -> "settings"
-        DexoptThreads.ALL -> "flash"
-        else -> "options"
+        DexoptThreads.ALL -> "zap"
+        else -> "sliders-horizontal"
     }
 
 private fun threadLabel(threads: Int): String =

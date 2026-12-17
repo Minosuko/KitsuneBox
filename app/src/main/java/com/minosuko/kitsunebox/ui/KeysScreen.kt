@@ -38,7 +38,7 @@ import ui.feice.mochi.basic.MochiSearchBar
 import ui.feice.mochi.basic.MochiSegmentedControl
 import ui.feice.mochi.basic.MochiSkeleton
 import ui.feice.mochi.basic.Text
-import ui.feice.mochi.icons.MochiIonicon
+import ui.feice.mochi.icons.MochiLucideIcon
 import ui.feice.mochi.list.MochiListButton
 import ui.feice.mochi.list.MochiListCard
 import ui.feice.mochi.list.MochiListDefaults
@@ -123,7 +123,7 @@ fun KeysScreen(
                     onClick = { importLauncher.launch(arrayOf("*/*")) },
                     navId = "keybox.actions",
                     contentKey = "import",
-                ) { MochiIonicon("document-attach", contentDescription = tr("Import keybox.xml locally")) }
+                ) { MochiLucideIcon("paperclip", contentDescription = tr("Import keybox.xml locally")) }
                 MochiBarGroupItem(
                     // Kept enabled while loading: a disabled bar button dims its content, which would
                     // wash out the progress ring. loadKeys() itself ignores re-entrant calls.
@@ -134,7 +134,7 @@ fun KeysScreen(
                     if (state.keysLoading) {
                         MochiActivityIndicator(size = 18.dp)
                     } else {
-                        MochiIonicon("refresh", contentDescription = tr("Refresh keybox library"))
+                        MochiLucideIcon("rotate-cw", contentDescription = tr("Refresh keybox library"))
                     }
                 }
             }
@@ -276,7 +276,7 @@ fun KeysScreen(
                             title = tr("Fetch failed"),
                             subtitle = source.error,
                             destructive = true,
-                            leading = { MochiIonicon("alert-circle") },
+                            leading = { MochiLucideIcon("circle-exclamation-point") },
                         )
                     }
                 } else if (visibleRows.isEmpty()) {
@@ -292,7 +292,7 @@ fun KeysScreen(
                                 state.showArchived -> tr("This source returned no entries this time")
                                 else -> tr("Switch to \"All\" to view expired and revoked archives")
                             },
-                            icon = { MochiIonicon("key") },
+                            icon = { MochiLucideIcon("key") },
                             action = {
                                 if (q.isNotBlank()) {
                                     MochiButton(
@@ -314,7 +314,7 @@ fun KeysScreen(
                             MochiListRow(
                                 title = item.name,
                                 subtitle = subtitleOf(item),
-                                leading = { MochiIonicon("key") },
+                                leading = { MochiLucideIcon("key") },
                                 status = {
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         if (showGreenBadge) GreenChip(item.green)
