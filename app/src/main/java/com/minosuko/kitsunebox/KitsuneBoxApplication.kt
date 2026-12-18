@@ -7,6 +7,7 @@ import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import com.minosuko.kitsunebox.core.CrashStore
+import com.minosuko.kitsunebox.data.KeyboxRepository
 import com.minosuko.kitsunebox.core.DiagLog
 import com.minosuko.kitsunebox.i18n.I18n
 import com.minosuko.kitsunebox.i18n.tr
@@ -48,6 +49,9 @@ class KitsuneBoxApplication : Application() {
             previous?.uncaughtException(thread, throwable)
         }
         warmUpIcons()
+        // RKP device-source cache: load at process start so a refresh does not re-query dozens
+        // of entries for their manufacturer fields.
+        KeyboxRepository.initBrandCache(this)
     }
 
     /**

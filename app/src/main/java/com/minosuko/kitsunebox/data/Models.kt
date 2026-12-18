@@ -1,10 +1,23 @@
 package com.minosuko.kitsunebox.data
 
+import com.minosuko.kitsunebox.core.RkpBrand
 import com.minosuko.kitsunebox.i18n.tr
 
 enum class KeyboxStatus { USABLE, EXPIRED, REVOKED, UNKNOWN }
 
 enum class GreenRating { THREE_GREEN, NOT_THREE, UNVERIFIED }
+
+/** How to resolve an RKP device source when the index does not carry a manufacturer field. */
+sealed interface RkpBrandLookup {
+    /** Key used for the brand cache (the same content / entry is parsed only once). */
+    val cacheKey: String
+
+    /** evoker: the index file can be downloaded directly and its keybox.xml parsed. */
+    data class RemoteXml(val url: String, override val cacheKey: String) : RkpBrandLookup
+
+    /** kowx712: file downloads are human-verified; use the site's own RKP metadata endpoint. */
+    data class KowxRkp(val id: Int, override val cacheKey: String) : RkpBrandLookup
+}
 
 data class KeyboxItem(
     val uid: String,
@@ -31,6 +44,10 @@ data class KeyboxItem(
     val sizeBytes: Long?,
     val sha256: String?,
     val sourcePageUrl: String,
+    /** Brand from the RKP certificate provisioning extension; null for non-RKP or unresolved. */
+    val rkpBrand: RkpBrand? = null,
+    /** Lookup used to resolve [rkpBrand] when the index does not provide it. */
+    val rkpLookup: RkpBrandLookup? = null,
 ) {
     val usable: Boolean get() = status == KeyboxStatus.USABLE
 

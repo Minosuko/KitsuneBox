@@ -491,6 +491,7 @@ private fun HomeKeyboxModuleCard(
     val root = state.root
     val granted = root?.granted == true
     val meta = state.currentMeta
+    val rkpBrand = remember(meta?.rkpManufacturer) { meta?.rkpBrand }
     val expiry = meta?.earliestExpiry
     val loading = state.rootChecking || state.keyboxLoading
     val now by produceState(System.currentTimeMillis(), expiry, loading) {
@@ -681,6 +682,12 @@ private fun HomeKeyboxModuleCard(
                             containerColor = pillContainer,
                             contentColor = pillContent,
                         )
+                        if (rkpBrand != null) {
+                            RkpBrandPill(
+                                brand = rkpBrand,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                        }
                     }
                     Spacer(Modifier.height(5.dp))
                     Text(

@@ -643,16 +643,16 @@ fun PifFingerprintDeviceScreen(
                 colors = glassColors,
             )
 
-            // Edits stay in memory until this button writes the configuration to the device.
+            // Edits stay in memory only; the main PIF page's Save button writes them to the device.
             mochiListSection(colors = glassColors, key = "custom-save") {
                 row(key = "save") {
                     MochiButton(
-                        onClick = { viewModel.savePifConfig() },
+                        onClick = { viewModel.savePifDraftToMemory() },
                         style = MochiButtonStyle.Filled,
-                        enabled = ui.dirty && !ui.saving,
+                        enabled = ui.dirty,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(if (ui.saving) tr("Saving…") else tr("Save configuration"))
+                        Text(tr("Save to memory"))
                     }
                 }
             }

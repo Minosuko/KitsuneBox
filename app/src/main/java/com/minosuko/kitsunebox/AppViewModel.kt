@@ -39,6 +39,11 @@ import com.minosuko.kitsunebox.core.ModuleCatalogStore
 import com.minosuko.kitsunebox.core.ModuleRelease
 import com.minosuko.kitsunebox.core.ModuleUpdateItem
 import com.minosuko.kitsunebox.core.RevocationStore
+import com.minosuko.kitsunebox.core.RkpBrand
+import com.minosuko.kitsunebox.core.RkpBrandCatalog
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import com.minosuko.kitsunebox.core.DownloadedModule
 import com.minosuko.kitsunebox.core.ModuleDownloadStore
 import com.minosuko.kitsunebox.core.ModuleInstaller
@@ -274,6 +279,9 @@ data class AppState(
     val keysLoadedOnce: Boolean = false,
     val refreshDone: Int = 0,
     val refreshTotal: Int = 2,
+    /** Key loading progress: entries fully ready (incl. device-source parsing) / total entries. */
+    val keysReady: Int = 0,
+    val keysTotal: Int = 0,
     val showArchived: Boolean = false,
     val install: InstallUi? = null,
     val message: String? = null,
@@ -1076,6 +1084,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * verification. A key whose draft value is blank is removed from the file, so PIF falls back
      * to its own default instead of reading an empty string.
      */
+    /** Keeps the current PIF draft in memory only; the main PIF page still has to save it. */
+    fun savePifDraftToMemory() {
+        if (_state.value.pif.config == null) return
+        _state.update {
+            it.copy(
+                pif = it.pif.copy(lastSaved = null),
+                message = tr("Changes kept in memory; press Save configuration on the main page to write them."),
+            )
+        }
+    }
+
     fun savePifConfig() {
         val pif = _state.value.pif
         val config = pif.config ?: return
@@ -1242,11 +1261,77 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun refreshKeys() {
         if (_state.value.keysLoading) return
-        _state.update { it.copy(keysLoading = true, refreshDone = 0, refreshTotal = 2) }
-        val sources = KeyboxRepository.loadAll { done, total ->
+        _state.update {
+            it.copy(
+                keysLoading = true,
+                refreshDone = 0,
+                refreshTotal = 2,
+                keysReady = 0,
+                keysTotal = 0,
+            )
+        }
+        val loaded = KeyboxRepository.loadAll { done, total ->
             _state.update { it.copy(refreshDone = done, refreshTotal = total) }
         }
-        _state.update { it.copy(sources = sources, keysLoading = false, keysLoadedOnce = true) }
+
+        // Resolve device sources on temporary data and publish the list once everything is ready:
+        // a cold start never shows unbranded keys, and a manual refresh does not flash a loading
+        // card or append brand pills one by one.
+        val pending = loaded.flatMap { it.items }.filter { it.rkpBrand == null && it.rkpLookup != null }
+        val total = loaded.sumOf { it.items.size }
+        val readyBase = total - pending.size
+        _state.update { it.copy(keysTotal = total, keysReady = readyBase) }
+
+        val resolvedBrands = java.util.concurrent.ConcurrentHashMap<String, RkpBrand>()
+        if (pending.isNotEmpty()) {
+            val gate = Semaphore(BRAND_ENRICH_CONCURRENCY)
+            val completed = java.util.concurrent.atomic.AtomicInteger(0)
+            coroutineScope {
+                pending.forEach { item ->
+                    val lookup = item.rkpLookup ?: return@forEach
+                    launch {
+                        val brand = try {
+                            gate.withPermit { KeyboxRepository.resolveBrand(lookup) }
+                        } catch (t: kotlinx.coroutines.CancellationException) {
+                            throw t
+                        } catch (t: Throwable) {
+                            DiagLog.warn("rkp", tr("Device-source lookup failed for {0}: {1}", item.name, t.message))
+                            null
+                        }
+                        if (brand != null) resolvedBrands[item.uid] = brand
+                        val ready = (readyBase + completed.incrementAndGet()).coerceAtMost(total)
+                        _state.update { it.copy(keysReady = ready) }
+                    }
+                }
+            }
+        }
+
+        val finalSources = if (resolvedBrands.isEmpty()) {
+            loaded
+        } else {
+            loaded.map { source ->
+                if (source.items.none { resolvedBrands.containsKey(it.uid) }) return@map source
+                source.copy(
+                    items = source.items.map { item ->
+                        val brand = resolvedBrands[item.uid]
+                        if (brand != null && item.rkpBrand == null) {
+                            item.copy(rkpBrand = brand, rkpLookup = null)
+                        } else {
+                            item
+                        }
+                    },
+                )
+            }
+        }
+        _state.update {
+            it.copy(
+                sources = finalSources,
+                keysLoading = false,
+                keysLoadedOnce = true,
+                keysReady = total,
+                keysTotal = total,
+            )
+        }
     }
 
     // ---------------------------------------------------------------- keybox auto-update
@@ -3363,6 +3448,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private companion object {
         const val MAX_IMPORT_BYTES = 5 * 1024 * 1024
+        /** RKP brand lookup concurrency cap; the sites are small files, but do not spam them. */
+        const val BRAND_ENRICH_CONCURRENCY = 6
 
         /** File name (inside filesDir) of the user-picked background image. */
         const val BACKGROUND_FILE = "background-custom"

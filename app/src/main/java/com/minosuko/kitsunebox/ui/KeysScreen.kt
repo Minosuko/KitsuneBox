@@ -17,7 +17,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.minosuko.kitsunebox.AppState
 import com.minosuko.kitsunebox.AppViewModel
@@ -110,8 +112,11 @@ fun KeysScreen(
         MochiLazyLargeTitleScaffold(
             title = tr("Keybox"),
         subtitle = if (state.keysLoading) {
-            val percent = (state.refreshDone * 100) / state.refreshTotal.coerceAtLeast(1)
-            tr("Refreshing {0}% · {1}/{2} sources", percent, state.refreshDone, state.refreshTotal)
+            if (state.keysTotal > 0) {
+                tr("Loading {0}/{1} keys…", state.keysReady, state.keysTotal)
+            } else {
+                tr("Fetching key sources {0}/{1}", state.refreshDone, state.refreshTotal.coerceAtLeast(1))
+            }
         } else {
             tr("{0} available of {1}", usableCount, allItems.size)
         },
@@ -163,7 +168,7 @@ fun KeysScreen(
                 MochiSearchBar(
                     query = query,
                     onQueryChange = { query = it },
-                    placeholder = tr("Search file name, SHA-256 or features"),
+                    placeholder = tr("Search file name, brand, SHA-256 or features"),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -185,24 +190,44 @@ fun KeysScreen(
             }
         }
 
-        if (state.keysLoading && !state.keysLoadedOnce) {
+        // First load after a cold start shows one centered progress card; the list and all device
+        // sources appear together. Later refreshes keep the old list until the new data is ready.
+        if (!state.keysLoadedOnce) {
             item(key = "loading") {
                 MochiListCard(
                     modifier = Modifier.liquidGlassSheen(cardCorner),
                     colors = glassColors,
                 ) {
-                    // Skeleton rows are quieter than a spinner plus a line of text, and they do not
-                    // look like results that have already arrived.
-                    Column(Modifier.fillMaxWidth().padding(18.dp)) {
-                        repeat(3) { index ->
-                            MochiSkeleton(
-                                loading = true,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp),
-                            ) { }
-                            if (index < 2) Spacer(Modifier.height(12.dp))
-                        }
+                    val total = state.keysTotal
+                    val ready = state.keysReady.coerceAtMost(total)
+                    val progressText = if (total > 0) {
+                        tr("Loaded {0} / {1}", ready, total)
+                    } else {
+                        tr("Fetching key sources {0}/{1}", state.refreshDone, state.refreshTotal.coerceAtLeast(1))
+                    }
+                    val hint = if (total > 0) {
+                        tr("Parsing device sources; keys will appear when all are ready")
+                    } else {
+                        tr("Fetching key list…")
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 40.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        MochiActivityIndicator(size = 32.dp)
+                        Spacer(Modifier.height(16.dp))
+                        Text(
+                            text = progressText,
+                            style = MochiTheme.textStyles.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = hint,
+                            style = MochiTheme.textStyles.footnote,
+                            color = MochiTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             }
@@ -258,6 +283,7 @@ fun KeysScreen(
                         it.name.contains(q, ignoreCase = true) ||
                         it.uid.contains(q, ignoreCase = true) ||
                         it.sha256.orEmpty().contains(q, ignoreCase = true) ||
+                        it.rkpBrand?.name.orEmpty().contains(q, ignoreCase = true) ||
                         it.detail.contains(q, ignoreCase = true)
                 }
                 .sortedWith(compareByDescending<KeyboxItem> { it.usable }.thenByDescending { it.updatedAt ?: 0L })
@@ -310,11 +336,18 @@ fun KeysScreen(
                     }
                 } else {
                     rows(visibleRows, key = { it.uid }) { item ->
+                        val brand = item.rkpBrand
+                        val brandTrailing: (@Composable () -> Unit)? = if (brand != null) {
+                            { RkpBrandPill(brand = brand, compact = true) }
+                        } else {
+                            null
+                        }
                         Column(Modifier.fillMaxWidth()) {
                             MochiListRow(
                                 title = item.name,
                                 subtitle = subtitleOf(item),
                                 leading = { MochiLucideIcon("key") },
+                                titleTrailing = brandTrailing,
                                 status = {
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         if (showGreenBadge) GreenChip(item.green)
@@ -384,6 +417,7 @@ private fun describe(item: KeyboxItem): String {
     }
     return buildString {
         appendLine(tr("Source: {0}", item.sourceTitle))
+        item.rkpBrand?.let { appendLine(tr("Device source: {0}", it.name)) }
         appendLine(tr("Status: {0}", item.statusLabel))
         appendLine(tr("Triple green: {0}", greenText))
         appendLine(tr("Updated: {0} ({1})", formatDateTime(item.updatedAt), relativeTime(item.updatedAt)))

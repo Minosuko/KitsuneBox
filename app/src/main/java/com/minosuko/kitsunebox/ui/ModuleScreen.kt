@@ -13,6 +13,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -306,6 +307,30 @@ fun ModuleScreen(
                             ) { MochiLucideIcon("copy", contentDescription = tr("Copy DeviceID")) }
                         },
                     )
+                }
+                row(key = "source") {
+                    val brand = meta.rkpBrand
+                    if (brand != null) {
+                        val accent = Color(brand.color)
+                        MochiListRow(
+                            title = tr("Device source"),
+                            subtitle = meta.rkpManufacturer,
+                            status = {
+                                StatusPill(
+                                    text = brand.name,
+                                    containerColor = accent.copy(alpha = 0.16f),
+                                    contentColor = accent,
+                                    compact = true,
+                                )
+                            },
+                        )
+                    } else {
+                        MochiListRow(
+                            title = tr("Device source"),
+                            subtitle = meta.rkpManufacturer ?: tr("Non-RKP or certificate extension has no manufacturer"),
+                            value = tr("Unknown"),
+                        )
+                    }
                 }
                 row(key = "certs") {
                     MochiListRow(

@@ -23,8 +23,12 @@ data class KeyboxMeta(
     val earliestIssuedAt: Long? = null,
     val sha256: String,
     val size: Int,
+    /** Manufacturer from the RKP provisioning extension (map[3]); null for non-RKP keyboxes. */
+    val rkpManufacturer: String? = null,
     val error: String? = null,
 ) {
+    /** The manufacturer's resolved brand; null when the certificate is not RKP. */
+    val rkpBrand: RkpBrand? get() = RkpBrandCatalog.resolve(rkpManufacturer)
     fun expiryText(): String = earliestExpiry?.let { formatDate(it) } ?: tr("Unknown")
 
     companion object {
@@ -173,6 +177,7 @@ object KeyboxParser {
 
         // Take the issue/expiry time of the same certificate so the percentage is remaining / that certificate's own lifetime.
         val earliest = validityCandidates.minByOrNull { it.expiresAt }
+        val rkpManufacturer = validityCandidates.firstNotNullOfOrNull { it.manufacturer }
         return KeyboxMeta(
             valid = error == null,
             keyboxCount = keyboxCount,
@@ -184,6 +189,7 @@ object KeyboxParser {
             earliestIssuedAt = earliest?.issuedAt,
             sha256 = sha,
             size = bytes.size,
+            rkpManufacturer = rkpManufacturer,
             error = error,
         )
     }
@@ -343,7 +349,11 @@ object KeyboxParser {
         return runCatching { android.util.Base64.decode(body, android.util.Base64.DEFAULT) }.getOrNull()
     }
 
-    private data class CertValidity(val issuedAt: Long, val expiresAt: Long)
+    private data class CertValidity(
+        val issuedAt: Long,
+        val expiresAt: Long,
+        val manufacturer: String?,
+    )
 
     /**
      * The <Certificate> in keybox.xml usually appears in one of two forms: a full PEM (with BEGIN/END headers) or bare base64 (no headers),
@@ -363,7 +373,11 @@ object KeyboxParser {
             val der = android.util.Base64.decode(body, android.util.Base64.DEFAULT)
             val certificate = CertificateFactory.getInstance("X.509")
                 .generateCertificate(ByteArrayInputStream(der)) as X509Certificate
-            CertValidity(certificate.notBefore.time, certificate.notAfter.time)
+            CertValidity(
+                issuedAt = certificate.notBefore.time,
+                expiresAt = certificate.notAfter.time,
+                manufacturer = RkpExtension.manufacturerOf(certificate),
+            )
         }
     } catch (_: Throwable) {
         null

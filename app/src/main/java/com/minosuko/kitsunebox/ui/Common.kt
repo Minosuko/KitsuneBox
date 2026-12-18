@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import com.minosuko.kitsunebox.data.AppSettings
 import com.minosuko.kitsunebox.data.DarkMode
 import com.minosuko.kitsunebox.data.GreenRating
+import com.minosuko.kitsunebox.core.RkpBrand
 import com.minosuko.kitsunebox.data.KeyboxItem
 import com.minosuko.kitsunebox.data.KeyboxStatus
 import ui.feice.mochi.basic.Text
@@ -290,6 +291,38 @@ fun BarRefreshGlyph(loading: Boolean, contentDescription: String) {
         MochiActivityIndicator(size = 18.dp)
     } else {
         MochiLucideIcon("rotate-cw", contentDescription = contentDescription)
+    }
+}
+
+/** RKP device-source pill: English brand name + fixed brand logo color, theme-independent. */
+@Composable
+fun RkpBrandPill(
+    brand: RkpBrand,
+    modifier: Modifier = Modifier,
+    /** Compact variant: used when the pill sits after a list row title. */
+    compact: Boolean = false,
+) {
+    val accent = Color(brand.color)
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(50))
+            .background(accent.copy(alpha = 0.16f))
+            .padding(
+                horizontal = if (compact) 6.dp else 8.dp,
+                vertical = if (compact) 1.dp else 3.dp,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = brand.name,
+            style = if (compact) {
+                MochiTheme.textStyles.labelSmall.copy(fontWeight = FontWeight.SemiBold)
+            } else {
+                MochiTheme.textStyles.footnote.copy(fontWeight = FontWeight.SemiBold)
+            },
+            color = accent,
+            maxLines = 1,
+        )
     }
 }
 
