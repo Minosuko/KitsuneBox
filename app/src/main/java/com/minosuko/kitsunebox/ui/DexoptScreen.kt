@@ -198,10 +198,9 @@ MochiLazyCompactTitleScaffold(
             onDiscard = { confirmDiscard = true },
         )
 
-        mochiListSection(colors = glassColors, 
+        mochiListSection(colors = glassColors,
             key = "scope",
             header = tr("Compilation scope"),
-            footer = tr("\"User apps\" compiles only third-party apps; \"All apps\" also includes system apps, which takes longer."),
         ) {
             row(key = "scope-chips") {
                 MochiChipGroup(
@@ -252,10 +251,9 @@ MochiLazyCompactTitleScaffold(
             }
         }
 
-        mochiListSection(colors = glassColors, 
+        mochiListSection(colors = glassColors,
             key = "threads",
             header = tr("Compilation threads"),
-            footer = tr("The thread count is applied temporarily via setprop dalvik.vm.dex2oat-threads and restored after compilation; some ROMs ignore this property."),
         ) {
             row(key = "thread-slider") {
                 Column(
@@ -281,10 +279,9 @@ MochiLazyCompactTitleScaffold(
             }
         }
 
-        mochiListSection(colors = glassColors, 
+        mochiListSection(colors = glassColors,
             key = "permissions",
             header = tr("Permissions and keep-alive"),
-            footer = tr("If compilation is interrupted, you can restart from the beginning; these permissions only reduce the chance of being killed by the system, and compilation works without them."),
         ) {
             row(key = "notif") {
                 MochiListRow(
@@ -352,10 +349,9 @@ MochiLazyCompactTitleScaffold(
         }
 
         if (ui.reports.isNotEmpty()) {
-            mochiListSection(colors = glassColors, 
+            mochiListSection(colors = glassColors,
                 key = "reports",
                 header = tr("Compilation report"),
-                footer = tr("Records the scope, mode, threads, and success/failure counts of each compilation (latest 50 kept)."),
             ) {
                 // Index-suffixed row keys: a stored report id can repeat (see DexoptReportStore),
                 // and duplicate LazyColumn keys crash the list.

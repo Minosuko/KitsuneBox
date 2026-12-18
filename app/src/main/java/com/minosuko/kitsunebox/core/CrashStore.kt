@@ -23,4 +23,8 @@ object CrashStore {
     fun clear(context: Context) {
         runCatching { file(context).delete() }
     }
+
+    /** Size of the stored crash report in bytes; 0 when none. */
+    fun size(context: Context): Long =
+        runCatching { file(context).takeIf { it.isFile }?.length() ?: 0L }.getOrDefault(0L)
 }

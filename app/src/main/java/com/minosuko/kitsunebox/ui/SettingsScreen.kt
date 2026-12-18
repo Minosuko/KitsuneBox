@@ -51,6 +51,7 @@ fun SettingsScreen(
     onOpenAbout: () -> Unit,
     onOpenRkp: () -> Unit,
     onOpenKeyboxUpdate: () -> Unit,
+    onOpenCleanup: () -> Unit,
 ) {
     var showRevocationDialog by remember { mutableStateOf(false) }
     val glassColors = glassListColors()
@@ -248,6 +249,18 @@ fun SettingsScreen(
                 MochiListRow(
                     title = tr("Block screen capture"),
                     trailing = { MochiSwitch(settings.secureScreen, { viewModel.setSecureScreen(it) }) },
+                )
+            }
+        }
+
+        // Downloaded packages, caches and reports live on their own subtab.
+        mochiListSection(colors = glassColors, key = "cleanup-entry") {
+            row(key = "cleanup") {
+                MochiListRow(
+                    title = tr("Cleanup"),
+                    leading = { MochiLucideIcon("trash") },
+                    chevron = true,
+                    onClick = onOpenCleanup,
                 )
             }
         }

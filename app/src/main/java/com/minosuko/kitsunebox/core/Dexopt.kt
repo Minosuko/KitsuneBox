@@ -446,4 +446,13 @@ object DexoptReportStore {
             file(context).writeText(arr.toString())
         }
     }
+
+    /** Deletes every stored compile report. */
+    fun clear(context: Context) {
+        runCatching { file(context).delete() }
+    }
+
+    /** Size of the stored reports file in bytes; 0 when none. */
+    fun size(context: Context): Long =
+        runCatching { file(context).takeIf { it.isFile }?.length() ?: 0L }.getOrDefault(0L)
 }

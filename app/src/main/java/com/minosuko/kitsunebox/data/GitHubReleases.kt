@@ -25,6 +25,16 @@ internal object GitHubReleases {
     // GitHub's quota is shared by all repositories and both release endpoints.
     private val requests = Mutex()
 
+    /** Total bytes of release documents cached on disk; 0 when the cache is empty. */
+    fun cacheSize(context: Context): Long =
+        File(context.cacheDir, "github-releases").walkBottomUp().filter { it.isFile }.sumOf { it.length() }
+
+    /** Deletes cached release documents and resets the shared rate-limit gate; both are rebuilt on demand. */
+    fun clearCache(context: Context) {
+        File(context.cacheDir, "github-releases").deleteRecursively()
+        context.getSharedPreferences("github-release-requests", Context.MODE_PRIVATE).edit().clear().apply()
+    }
+
     suspend fun get(
         context: Context,
         repo: String,

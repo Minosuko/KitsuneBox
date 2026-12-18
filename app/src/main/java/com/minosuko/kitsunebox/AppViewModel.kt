@@ -22,6 +22,7 @@ import com.minosuko.kitsunebox.core.DexoptService
 import com.minosuko.kitsunebox.core.DexoptStore
 import com.minosuko.kitsunebox.core.DexoptThreads
 import com.minosuko.kitsunebox.core.DiagLog
+import com.minosuko.kitsunebox.core.CrashStore
 import com.minosuko.kitsunebox.core.listDexoptApps
 import com.minosuko.kitsunebox.core.InstallResult
 import com.minosuko.kitsunebox.core.KeyboxAutoUpdater
@@ -170,6 +171,16 @@ data class DownloadProgress(
     val fraction: Float,
 )
 
+/** One cleanable data item for the Settings cleanup section. */
+data class CleanupItem(
+    val id: String,
+    val title: String,
+    /** Human-readable footprint shown as the row subtitle. */
+    val detail: String,
+    /** False when there is nothing to clean; the row then has no action. */
+    val hasData: Boolean,
+)
+
 /** State of the built-in repo (the project's own `modules/index.json`), independent from the merged MMRL catalog. */
 data class BuiltInUi(
     val index: CatalogIndex = CatalogIndex(1, null, emptyList(), emptyList()),
@@ -243,6 +254,8 @@ data class PifUi(
     val config: PifConfig? = null,
     val loading: Boolean = false,
     val saving: Boolean = false,
+    /** True while the Play services / Play Store restart command is running. */
+    val restartingProcesses: Boolean = false,
     val error: String? = null,
     /** Unsaved edits, keyed by config key. */
     val draft: Map<String, String> = emptyMap(),
@@ -342,7 +355,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _settings = MutableStateFlow(settingsStore.load())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
-    private val _state = MutableStateFlow(AppState(showArchived = _settings.value.showArchivedByDefault))
+    private val _state = MutableStateFlow(
+        AppState(
+            showArchived = _settings.value.showArchivedByDefault,
+            pif = PifUi(google = PifGoogleUi(customSelected = _settings.value.pifCustomSelected)),
+        ),
+    )
     val state: StateFlow<AppState> = _state.asStateFlow()
 
     /** Bytes downloaded during the preview stage live only here; never written to disk or logged. */
@@ -676,7 +694,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         dateError = null,
                         lastSaved = null,
                         error = null,
-                        google = it.pif.google.copy(result = null, resultFromCache = false, customSelected = false, error = null),
+                        google = it.pif.google.copy(
+                            result = null,
+                            resultFromCache = false,
+                            customSelected = it.pif.google.customSelected,
+                            error = null,
+                        ),
                     ),
                 )
             }
@@ -800,6 +823,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setPifCustomSelected(selected: Boolean) {
+        updateSettings { it.copy(pifCustomSelected = selected) }
         _state.update {
             it.copy(
                 pif = it.pif.copy(
@@ -1157,11 +1181,32 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Restarts Google Play services so PIF's zygisk hook reloads the new configuration immediately. */
+    /** Manually restarts Google Play services and Google Play Store. */
+    fun restartPifProcesses() {
+        if (_state.value.pif.restartingProcesses) return
+        viewModelScope.launch {
+            _state.update { it.copy(pif = it.pif.copy(restartingProcesses = true)) }
+            val restarted = restartPlayServices()
+            _state.update {
+                it.copy(
+                    pif = it.pif.copy(restartingProcesses = false),
+                    message = if (restarted) {
+                        tr("Play services and Store restarted")
+                    } else {
+                        tr("Could not restart Play services and Store")
+                    },
+                )
+            }
+        }
+    }
+
     private suspend fun restartPlayServices(): Boolean {
         val result = Shell.su(
             "pkill -f com.google.android.gms.unstable 2>/dev/null; " +
                 "killall com.google.android.gms.unstable 2>/dev/null; " +
                 "am force-stop com.google.android.gms >/dev/null 2>&1; " +
+                "killall com.android.vending >/dev/null 2>&1; " +
+                "am force-stop com.android.vending >/dev/null 2>&1; " +
                 "true",
         )
         return result.ok
@@ -3305,6 +3350,147 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
         }
+    }
+
+    // ---------------------------------------------------------------- Cleanup (Settings)
+
+    /** Computes the cleanup footprints off the main thread and hands them to the Settings screen. */
+    fun loadCleanupItems(onLoaded: (List<CleanupItem>) -> Unit) {
+        viewModelScope.launch {
+            val items = withContext(Dispatchers.IO) { computeCleanupItems(getApplication()) }
+            onLoaded(items)
+        }
+    }
+
+    /** Cleans one item by id, reports the result via the global toast, and returns fresh footprints. */
+    fun runCleanup(id: String, onDone: (List<CleanupItem>) -> Unit) {
+        viewModelScope.launch {
+            val context = getApplication<Application>()
+            val result = withContext(Dispatchers.IO) { runCatching { performCleanup(context, id) } }
+            val message = result.getOrNull()
+                ?: tr("Cleanup failed: {0}", result.exceptionOrNull()?.message ?: "unknown")
+            _state.update { it.copy(message = message) }
+            val items = withContext(Dispatchers.IO) { computeCleanupItems(context) }
+            onDone(items)
+        }
+    }
+
+    private fun performCleanup(context: Context, id: String): String = when (id) {
+        "module-downloads" -> {
+            val n = ModuleDownloadStore.clear(context)
+            _state.update { s ->
+                s.copy(moduleUpdates = s.moduleUpdates.copy(files = ModuleDownloadStore.list(context)))
+            }
+            tr("Cleared {0} temporary files", n)
+        }
+        "catalog-downloads" -> tr("Cleaned {0} downloaded packages", CatalogDownloadStore.clear(context))
+        "catalog-cache" -> {
+            ModuleCatalogStore.clearCache(context)
+            tr("Module list cache cleared")
+        }
+        "github-cache" -> {
+            com.minosuko.kitsunebox.data.GitHubReleases.clearCache(context)
+            tr("GitHub release cache cleared")
+        }
+        "pif-cache" -> {
+            pifCache().clear()
+            tr("PIF Google cache cleared")
+        }
+        "rkp-cache" -> {
+            KeyboxRepository.clearBrandCache()
+            tr("RKP device-source cache cleared")
+        }
+        "revocation" -> {
+            RevocationStore.clear(context)
+            tr("Revocation list cleared")
+        }
+        "crash" -> {
+            CrashStore.clear(context)
+            tr("Crash report cleared")
+        }
+        "dexopt-reports" -> {
+            DexoptReportStore.clear(context)
+            tr("dex2oat reports cleared")
+        }
+        else -> throw IllegalArgumentException("unknown cleanup item: $id")
+    }
+
+    private fun computeCleanupItems(context: Context): List<CleanupItem> {
+        val moduleZips = ModuleDownloadStore.list(context)
+        val catalogZips = CatalogDownloadStore.list(context)
+        val catalogCache = ModuleCatalogStore.cacheSize(context)
+        val githubCache = com.minosuko.kitsunebox.data.GitHubReleases.cacheSize(context)
+        val pifEntries = pifCache().entryCount()
+        val rkpEntries = KeyboxRepository.brandCacheSize
+        val revocationBytes = RevocationStore.cachedSize(context)
+        val crashBytes = CrashStore.size(context)
+        val dexoptBytes = DexoptReportStore.size(context)
+        return listOf(
+            CleanupItem(
+                "module-downloads",
+                tr("Temporary update files"),
+                cleanupDetail(moduleZips.size, moduleZips.sumOf { it.size }),
+                moduleZips.isNotEmpty(),
+            ),
+            CleanupItem(
+                "catalog-downloads",
+                tr("Downloaded module packages"),
+                cleanupDetail(catalogZips.size, catalogZips.sumOf { it.size }),
+                catalogZips.isNotEmpty(),
+            ),
+            CleanupItem(
+                "catalog-cache",
+                tr("Module list cache"),
+                bytesLabel(catalogCache),
+                catalogCache > 0,
+            ),
+            CleanupItem(
+                "github-cache",
+                tr("GitHub release cache"),
+                bytesLabel(githubCache),
+                githubCache > 0,
+            ),
+            CleanupItem(
+                "pif-cache",
+                tr("PIF Google cache"),
+                tr("{0} entries", pifEntries),
+                pifEntries > 0,
+            ),
+            CleanupItem(
+                "rkp-cache",
+                tr("RKP device-source cache"),
+                tr("{0} entries", rkpEntries),
+                rkpEntries > 0,
+            ),
+            CleanupItem(
+                "revocation",
+                tr("Revocation list cache"),
+                bytesLabel(revocationBytes),
+                revocationBytes > 0,
+            ),
+            CleanupItem(
+                "crash",
+                tr("Crash reports"),
+                bytesLabel(crashBytes),
+                crashBytes > 0,
+            ),
+            CleanupItem(
+                "dexopt-reports",
+                tr("dex2oat reports"),
+                bytesLabel(dexoptBytes),
+                dexoptBytes > 0,
+            ),
+        )
+    }
+
+    /** "3 items · 12.4 MB" for multi-file stores, "Nothing to clean" when empty. */
+    private fun cleanupDetail(count: Int, bytes: Long): String =
+        if (count > 0) tr("{0} items · {1}", count, bytesLabel(bytes)) else tr("Nothing to clean")
+
+    private fun bytesLabel(bytes: Long): String = when {
+        bytes >= 1024L * 1024L -> String.format(java.util.Locale.US, "%.1f MB", bytes / 1024.0 / 1024.0)
+        bytes >= 1024L -> String.format(java.util.Locale.US, "%.0f KB", bytes / 1024.0)
+        else -> "$bytes B"
     }
 
     // ---------------------------------------------------------------- Settings

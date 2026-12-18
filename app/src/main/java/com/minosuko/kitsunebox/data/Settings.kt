@@ -74,6 +74,8 @@ data class AppSettings(
     val backgroundGradient: Boolean = true,
     /** Open-card transition speed multiplier; 1f is the default, larger values are faster. */
     val openCardAnimSpeed: Float = 1f,
+    /** Whether the PIF fingerprint picker is using the custom fingerprint instead of a Pixel build. */
+    val pifCustomSelected: Boolean = false,
 )
 
 /** The current kernel boot id; changes on every reboot. Used to expire "awaiting reboot" markers. */
@@ -144,6 +146,7 @@ class SettingsStore(context: Context) {
         backgroundPath = prefs.getString(KEY_BACKGROUND_PATH, null)?.takeIf { it.isNotBlank() },
         backgroundGradient = prefs.getBoolean(KEY_BACKGROUND_GRADIENT, true),
         openCardAnimSpeed = prefs.getFloat(KEY_OPEN_CARD_ANIM_SPEED, 1f).coerceIn(0.5f, 2f),
+        pifCustomSelected = prefs.getBoolean(KEY_PIF_CUSTOM_SELECTED, false),
         keyboxAutoUpdate = prefs.getBoolean(KEY_KB_AUTO_UPDATE, false),
         keyboxPrimarySource = prefs.getString(KEY_KB_PRIMARY, "rkp")?.ifBlank { "rkp" } ?: "rkp",
         keyboxFallbackSource = prefs.getString(KEY_KB_FALLBACK, "evoker")?.ifBlank { "evoker" } ?: "evoker",
@@ -183,6 +186,7 @@ class SettingsStore(context: Context) {
             .putString(KEY_BACKGROUND_PATH, settings.backgroundPath)
             .putBoolean(KEY_BACKGROUND_GRADIENT, settings.backgroundGradient)
             .putFloat(KEY_OPEN_CARD_ANIM_SPEED, settings.openCardAnimSpeed)
+            .putBoolean(KEY_PIF_CUSTOM_SELECTED, settings.pifCustomSelected)
             .putBoolean(KEY_KB_AUTO_UPDATE, settings.keyboxAutoUpdate)
             .putString(KEY_KB_PRIMARY, settings.keyboxPrimarySource)
             .putString(KEY_KB_FALLBACK, settings.keyboxFallbackSource)
@@ -222,6 +226,7 @@ class SettingsStore(context: Context) {
         const val KEY_BACKGROUND_PATH = "background_path"
         const val KEY_BACKGROUND_GRADIENT = "background_gradient"
         const val KEY_OPEN_CARD_ANIM_SPEED = "open_card_anim_speed"
+        const val KEY_PIF_CUSTOM_SELECTED = "pif_custom_selected"
         const val KEY_KB_AUTO_UPDATE = "keybox_auto_update"
         const val KEY_KB_PRIMARY = "keybox_primary_source"
         const val KEY_KB_FALLBACK = "keybox_fallback_source"

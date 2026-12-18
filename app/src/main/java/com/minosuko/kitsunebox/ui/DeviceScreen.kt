@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
+import android.view.WindowManager
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -85,6 +86,23 @@ fun DeviceScreen(
     val model = remember {
         val maker = Build.MANUFACTURER.replaceFirstChar { it.uppercase() }
         if (maker.isBlank()) Build.MODEL else "$maker ${Build.MODEL}"
+    }
+    val displayInfo = remember(context) {
+        val metrics = context.resources.displayMetrics
+        val refreshRate = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            context.display.refreshRate
+        } else {
+            @Suppress("DEPRECATION")
+            (context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager)
+                ?.defaultDisplay
+                ?.refreshRate
+        }
+        listOf(
+            "${metrics.widthPixels} × ${metrics.heightPixels}",
+            "${metrics.densityDpi}dpi",
+            refreshRate?.takeIf { it > 0f }
+                ?.let { String.format(Locale.US, "%.0fHz", it) },
+        ).filterNotNull().joinToString(" · ")
     }
 
     MochiLazyCompactTitleScaffold(
@@ -288,9 +306,9 @@ fun DeviceScreen(
             }
             row(key = "display") {
                 DeviceRow(
-                    icon = "file-text",
+                    icon = "monitor",
                     title = tr("Display"),
-                    value = Build.DISPLAY.ifBlank { tr("Unknown") },
+                    value = displayInfo,
                 )
             }
             row(key = "incremental") {
@@ -363,17 +381,36 @@ private fun DeviceRow(
     title: String,
     value: String,
 ) {
-    MochiListRow(
-        title = title,
-        value = value,
-        leading = {
-            MochiLucideIcon(
-                icon,
-                tint = MochiTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp),
+    val scheme = MochiTheme.colorScheme
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        MochiLucideIcon(
+            icon,
+            tint = scheme.onSurfaceVariant,
+            modifier = Modifier
+                .padding(top = 2.dp)
+                .size(18.dp),
+        )
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                style = MochiTheme.textStyles.bodyLarge,
+                color = scheme.onSurface,
             )
-        },
-    )
+            Text(
+                value,
+                style = MochiTheme.textStyles.bodyMedium,
+                color = scheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp),
+                softWrap = true,
+            )
+        }
+    }
 }
 
 private val RamGreen = Color(0xFF239A68)

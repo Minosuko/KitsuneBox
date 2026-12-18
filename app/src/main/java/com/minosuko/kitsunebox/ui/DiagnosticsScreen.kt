@@ -108,10 +108,9 @@ MochiLazyCompactTitleScaffold(
             }
         }
 
-        mochiListSection(colors = glassColors, 
+        mochiListSection(colors = glassColors,
             key = "actions",
             header = tr("Maintenance"),
-            footer = tr("Logs are kept in memory (up to 600 entries); crash reports are also written to the app's private directory."),
         ) {
             row(key = "clear") {
                 MochiListRow(
@@ -138,10 +137,9 @@ MochiLazyCompactTitleScaffold(
         }
 
         if (crashReport != null) {
-            mochiListSection(colors = glassColors, 
+            mochiListSection(colors = glassColors,
                 key = "crash",
                 header = tr("Last crash"),
-                footer = tr("Tap the copy button above to export this content too."),
             ) {
                 row(key = "crash-body") {
                     MochiListRow(
@@ -157,11 +155,6 @@ MochiLazyCompactTitleScaffold(
             colors = glassColors,
             key = "logs",
             header = tr("Recent logs"),
-            footer = if (log.size > LOG_PREVIEW_LIMIT) {
-                tr("Showing the newest {0} entries (of {1}); tap any entry for the full message.", LOG_PREVIEW_LIMIT, log.size)
-            } else {
-                tr("Newest first.")
-            },
         ) {
             if (log.isEmpty()) {
                 row(key = "empty") { MochiListRow(tr("No logs yet"), subtitle = tr("Actions will leave records here")) }

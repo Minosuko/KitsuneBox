@@ -297,6 +297,15 @@ fun PifScreen(
                                 Text(if (ui.dirty) tr("Discard changes") else tr("Reload"))
                             }
                         }
+                        Spacer(Modifier.height(8.dp))
+                        MochiButton(
+                            onClick = { viewModel.restartPifProcesses() },
+                            style = MochiButtonStyle.Tonal,
+                            enabled = !ui.restartingProcesses && !ui.saving,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(if (ui.restartingProcesses) tr("Restarting…") else tr("Restart Play services & Store"))
+                        }
                         ui.error?.let { message ->
                             Spacer(Modifier.height(10.dp))
                             Text(
@@ -477,7 +486,7 @@ fun PifFingerprintDevicesScreen(
                 MochiListRow(
                     title = device.model,
                     subtitle = device.codename,
-                    checked = device.codename == google.selectedDevice,
+                    checked = !google.customSelected && device.codename == google.selectedDevice,
                     chevron = true,
                     onClick = {
                         viewModel.selectPifGoogleDevice(device.codename)

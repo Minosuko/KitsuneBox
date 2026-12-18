@@ -82,6 +82,14 @@ class PifGoogleCache(context: Context) {
         prefs.edit().putString(buildKey(build.codename, build.channel), json.toString()).apply()
     }
 
+    /** Removes every cached device list and build; they are re-fetched from Google when needed. */
+    fun clear() {
+        prefs.edit().clear().apply()
+    }
+
+    /** Number of cached keys (device list + builds); 0 when empty. */
+    fun entryCount(): Int = prefs.all.size
+
     private fun buildKey(codename: String, channel: PifChannel) = "build_${codename}_${channel.name}"
 
     companion object {

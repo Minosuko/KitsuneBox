@@ -166,6 +166,15 @@ object ModuleCatalogStore {
     private fun indexPath(context: Context) = File(dir(context), "index.json")
     private fun releasesPath(context: Context) = File(dir(context), "releases.json")
 
+    /** Total bytes of the cached catalog documents; 0 when nothing is cached yet. */
+    fun cacheSize(context: Context): Long =
+        dir(context).listFiles().orEmpty().filter { it.isFile }.sumOf { it.length() }
+
+    /** Deletes cached catalog documents; they are re-downloaded, or the bundled copy is used, when needed. */
+    fun clearCache(context: Context) {
+        dir(context).listFiles().orEmpty().forEach { it.delete() }
+    }
+
     // ---------------------------------------------------------------- Index
 
     data class IndexResult(val index: CatalogIndex, val source: String, val fetchedAt: Long)

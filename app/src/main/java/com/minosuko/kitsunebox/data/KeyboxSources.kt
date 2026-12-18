@@ -85,6 +85,15 @@ object KeyboxRepository {
         }.onFailure { DiagLog.warn("rkp", tr("Failed to read the device-source cache: {0}", it.message)) }
     }
 
+    /** Clears the persisted device-source cache and the in-memory mirror; brand lookups start fresh. */
+    fun clearBrandCache() {
+        brandPrefs?.edit()?.clear()?.apply()
+        brandCache.clear()
+    }
+
+    /** Number of cached device-source entries (the in-memory mirror of the persisted set). */
+    val brandCacheSize: Int get() = brandCache.size
+
     /**
      * Resolves the RKP brand for one item (only called when the index lacks a manufacturer).
      *

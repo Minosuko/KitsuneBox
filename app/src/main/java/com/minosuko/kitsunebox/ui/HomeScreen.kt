@@ -669,24 +669,22 @@ private fun HomeKeyboxModuleCard(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Column(Modifier.weight(1f)) {
+                    Text(
+                        tr("Current keybox"),
+                        style = textStyles.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                    )
+                    Spacer(Modifier.height(4.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Text(
-                            tr("Current keybox"),
-                            style = textStyles.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                        )
                         StatusPill(
                             text = pillText,
                             containerColor = pillContainer,
                             contentColor = pillContent,
                         )
                         if (rkpBrand != null) {
-                            RkpBrandPill(
-                                brand = rkpBrand,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
+                            RkpBrandPill(brand = rkpBrand)
                         }
                     }
                     Spacer(Modifier.height(5.dp))
@@ -697,8 +695,14 @@ private fun HomeKeyboxModuleCard(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    Spacer(Modifier.height(10.dp))
+                    ExpiryBar(
+                        fraction = fraction ?: 0f,
+                        color = accent,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                     if (countdownText != null) {
-                        Spacer(Modifier.height(3.dp))
+                        Spacer(Modifier.height(5.dp))
                         Text(
                             countdownText,
                             style = textStyles.bodySmall.copy(fontWeight = FontWeight.Medium),
@@ -707,12 +711,6 @@ private fun HomeKeyboxModuleCard(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    Spacer(Modifier.height(10.dp))
-                    ExpiryBar(
-                        fraction = fraction ?: 0f,
-                        color = accent,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     KeyboxExpiryRing(

@@ -71,6 +71,16 @@ object RevocationStore {
         if (map.isEmpty()) null else Snapshot(fetchedAt, map)
     }.getOrNull()
 
+    /** Deletes the cached list; the next attestation check fetches it again when there is no cache. */
+    @Synchronized
+    fun clear(context: Context) {
+        runCatching { cacheFile(context).delete() }
+    }
+
+    /** Size of the cached list file in bytes; 0 when nothing is cached. */
+    fun cachedSize(context: Context): Long =
+        runCatching { cacheFile(context).takeIf { it.isFile }?.length() ?: 0L }.getOrDefault(0L)
+
     /** Fetch online and write to the cache; throws on failure and leaves the existing cache untouched. Supports coroutine cancellation (disconnects on cancel). */
     suspend fun fetch(context: Context): Snapshot = withContext(Dispatchers.IO) {
         var connection: HttpURLConnection? = null

@@ -13,7 +13,7 @@ enum class AppLanguage { SYSTEM, ENGLISH, CHINESE, TRADITIONAL_CHINESE, VIETNAME
 /**
  * Tiny in-app translation layer.
  *
- * The Chinese source text is used as the translation key. Each supported language has its own
+ * The English source text is used as the translation key. Each supported language has its own
  * table ([EnStrings], [ZhTwStrings], [ViStrings], [EsStrings]); [translate] looks the key up in
  * the active table and falls back to English, then to the key itself. Interpolated strings use
  * `{0}`, `{1}`, … placeholders and the matching arguments.
@@ -114,7 +114,7 @@ object I18n {
  *
  * Reading [I18n.revision] inside this function registers a snapshot read, so Compose automatically
  * recomposes callers when the user switches language. Keys with no translation are returned as-is,
- * which keeps the Chinese source text working even before a translation is added.
+ * which keeps the English source text working even before a translation is added.
  */
 fun tr(key: String, vararg args: Any?): String {
     I18n.revision

@@ -49,7 +49,8 @@ import ui.feice.mochi.basic.Text
 
 /**
  * Module update check: manually scans the updateJson in module.prop, compares with the GitHub Release to flag new versions,
- * and downloads into the app private directory; after downloading the package can be opened or deleted. No flashing entry point is provided.
+ * and downloads into the app private directory. With root granted, a finished download is flashed right away and the
+ * temporary zip is deleted after a successful install (kept for a manual retry on failure). No separate flashing entry point.
  */
 @Composable
 fun ModuleUpdateScreen(
@@ -117,7 +118,6 @@ MochiLazyCompactTitleScaffold(
             colors = glassColors,
             key = "app-update",
             header = tr("KitsuneBox"),
-            footer = tr("The latest release is read from the project's GitHub page; installs use root like an adb install."),
         ) {
             val update = state.appUpdate
             row(key = "app-status") {
@@ -201,10 +201,9 @@ MochiLazyCompactTitleScaffold(
             }
         }
 
-        mochiListSection(colors = glassColors, 
+        mochiListSection(colors = glassColors,
             key = "check",
             header = tr("Update check"),
-            footer = tr("Rechecks reuse recent results. GitHub release metadata is cached for six hours."),
         ) {
             row(key = "refresh") {
                 Column(
@@ -236,10 +235,9 @@ MochiLazyCompactTitleScaffold(
             }
         }
 
-        mochiListSection(colors = glassColors, 
+        mochiListSection(colors = glassColors,
             key = "modules",
             header = tr("Installed modules ({0})", ui.items.size),
-            footer = tr("Modules with updates appear first, and modules without updateJson appear last. Download progress is shown on each module's own row."),
         ) {
             if (ui.items.isEmpty() && !ui.loading) {
                 row(key = "empty") {
@@ -306,10 +304,9 @@ MochiLazyCompactTitleScaffold(
             }
         }
 
-        mochiListSection(colors = glassColors, 
+        mochiListSection(colors = glassColors,
             key = "files",
             header = tr("Temporary download files ({0})", ui.files.size),
-            footer = tr("Files are stored in this app's private directory and are not written to /data/adb. Deletion cannot be undone."),
         ) {
             if (ui.files.isEmpty()) {
                 row(key = "no-files") {

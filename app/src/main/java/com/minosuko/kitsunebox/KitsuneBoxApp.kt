@@ -94,6 +94,7 @@ import com.minosuko.kitsunebox.ui.RkpScreen
 import com.minosuko.kitsunebox.ui.SettingsScreen
 import com.minosuko.kitsunebox.ui.TargetScreen
 import com.minosuko.kitsunebox.ui.LanguageScreen
+import com.minosuko.kitsunebox.ui.CleanupScreen
 import com.minosuko.kitsunebox.ui.KitsuneTheme
 import com.minosuko.kitsunebox.data.DarkMode
 import com.minosuko.kitsunebox.ui.LocalMochiLiquidGlassActive
@@ -178,6 +179,7 @@ private const val RouteKeys = "keys"
 private const val RoutePreview = "preview"
 private const val RouteLanguage = "language"
 private const val RouteTheme = "theme"
+private const val RouteCleanup = "cleanup"
 private const val RouteBuiltInRepo = "built-in-repo"
 private const val RouteOnlineSearch = "online-search"
 private const val RouteInstallLog = "install-log"
@@ -993,8 +995,10 @@ private fun SettingsTab(
                 onOpenAbout = { nav.push(RouteAbout) },
                 onOpenRkp = { nav.push(RouteRkp) },
                 onOpenKeyboxUpdate = { nav.push(RouteKeyboxUpdate) },
+                onOpenCleanup = { nav.push(RouteCleanup) },
             )
             RouteTheme -> ThemeScreen(settings, viewModel, back)
+            RouteCleanup -> CleanupScreen(viewModel, back)
             RouteTarget -> TargetScreen(state, viewModel, back, showToast)
             RouteLanguage -> LanguageScreen(viewModel, back)
             RouteAbout -> AboutScreen(state, viewModel, back)
@@ -1024,6 +1028,7 @@ private fun titleFor(route: String): String = when (route) {
     RoutePreview -> tr("Install Preview")
     RouteLanguage -> tr("Language")
     RouteTheme -> tr("Theme")
+    RouteCleanup -> tr("Cleanup")
     RouteRkp -> tr("RKP")
     RouteKeyboxUpdate -> tr("Keybox update")
     RoutePifFingerprint -> tr("Fingerprint")
