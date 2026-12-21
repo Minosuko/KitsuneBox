@@ -78,6 +78,11 @@ fun InstallPreviewScreen(
         }
     }
 
+    // createConfirmDeviceCredentialIntent is deprecated in favor of androidx.biometric, but that
+    // library cannot do credential-only verification on API 29 (DEVICE_CREDENTIAL alone needs 30+).
+    // The system intent is the one path that works uniformly on this app's minSdk; revisit if the
+    // floor ever rises to 30.
+    @Suppress("DEPRECATION")
     fun requestInstall() {
         if (!settings.requireCredential) {
             reallyInstall()

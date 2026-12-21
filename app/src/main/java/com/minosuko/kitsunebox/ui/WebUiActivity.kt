@@ -1,5 +1,6 @@
 package com.minosuko.kitsunebox.ui
 
+import android.annotation.SuppressLint
 import android.app.ActivityManager
 import android.content.ActivityNotFoundException
 import android.content.Context
@@ -33,6 +34,9 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.scale
+import androidx.core.net.toUri
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
@@ -94,6 +98,8 @@ class WebUiActivity : ComponentActivity() {
             filePathCallback = null
         }
 
+    // Module WebUIs are HTML/JS apps by definition; JavaScript here serves only the module's own
+    // webroot served through WebViewAssetLoader (file access and universal access stay off).
     override fun onCreate(savedInstanceState: Bundle?) {
         // Match the app's dark mode: WebView reports `prefers-color-scheme` to the page based on the
         // activity theme's `isLightTheme` attribute (not the night-mode configuration), so a module
@@ -106,9 +112,7 @@ class WebUiActivity : ComponentActivity() {
             if (ActiveMochiTheme.isDark) SystemBarStyle.dark(Color.TRANSPARENT)
             else SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
         enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            window.isNavigationBarContrastEnforced = false
-        }
+        window.isNavigationBarContrastEnforced = false
         super.onCreate(savedInstanceState)
 
         // System back: navigate the page back while it can, otherwise leave the WebUI (APatch does
@@ -194,7 +198,10 @@ class WebUiActivity : ComponentActivity() {
         addView(ProgressBar(this@WebUiActivity), params)
     }
 
-    private suspend fun setupWebView() {
+    // Module WebUIs are HTML/JS apps by definition; JavaScript here serves only the module's own
+// webroot served through WebViewAssetLoader (file access and universal access stay off).
+@SuppressLint("SetJavaScriptEnabled")
+private suspend fun setupWebView() {
         val moduleId = intent.getStringExtra(EXTRA_MODULE_ID).orEmpty()
         if (!moduleId.matches(Regex("[A-Za-z0-9_.-]+")) || moduleId == "." || moduleId == "..") {
             finish()
@@ -358,7 +365,7 @@ class WebUiActivity : ComponentActivity() {
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                 webCanGoBack = view?.canGoBack() == true
                 // Older WebViews need the navigation hook to install the download helper.
-                if (!documentStartScript && url != null && Uri.parse(url).isWebUiOrigin()) {
+                if (!documentStartScript && url != null && url.toUri().isWebUiOrigin()) {
                     injectDownloadHelper()
                 }
                 updatePageInsets()
@@ -454,7 +461,7 @@ class WebUiActivity : ComponentActivity() {
                 }
             }
             DiagLog.info("webui", "opened $moduleName ($moduleId) from $webRoot")
-            if (documentStartScript && downloadJs.isNotBlank()) {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) && downloadJs.isNotBlank()) {
                 WebViewCompat.addDocumentStartJavaScript(
                     this,
                     "if (window.top === window) { $downloadJs }",
@@ -481,7 +488,7 @@ class WebUiActivity : ComponentActivity() {
 
     private fun updatePageInsets() {
         val view = webView ?: return
-        if (view.url?.let { Uri.parse(it).isWebUiOrigin() } != true) return
+        if (view.url?.let { it.toUri().isWebUiOrigin() } != true) return
         val current = insets
         val values = listOf("top" to current.top, "right" to current.right,
             "bottom" to current.bottom, "left" to current.left)
@@ -567,9 +574,9 @@ private fun pickedUris(resultCode: Int, data: Intent?): Array<Uri>? {
 /** Converts any [Drawable] (including adaptive icons) into a square [Bitmap] of the requested size. */
 private fun Drawable.toSquareBitmap(width: Int, height: Int): Bitmap {
     if (this is BitmapDrawable && bitmap != null) {
-        return Bitmap.createScaledBitmap(bitmap, width, height, true)
+        return bitmap.scale(width, height)
     }
-    val bitmap = android.graphics.Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    val bitmap = createBitmap(width, height, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
     setBounds(0, 0, canvas.width, canvas.height)
     draw(canvas)

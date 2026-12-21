@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -87,8 +88,9 @@ fun DeviceScreen(
         val maker = Build.MANUFACTURER.replaceFirstChar { it.uppercase() }
         if (maker.isBlank()) Build.MODEL else "$maker ${Build.MODEL}"
     }
-    val displayInfo = remember(context) {
-        val metrics = context.resources.displayMetrics
+    val resources = LocalResources.current
+    val displayInfo = remember(resources, context) {
+        val metrics = resources.displayMetrics
         val refreshRate = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             context.display.refreshRate
         } else {

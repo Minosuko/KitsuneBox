@@ -8,6 +8,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.core.graphics.drawable.toDrawable
 import com.minosuko.kitsunebox.data.DarkMode
 import com.minosuko.kitsunebox.data.SettingsStore
 import android.graphics.Color as AndroidColor
@@ -34,7 +35,7 @@ class MainActivity : ComponentActivity() {
         // AMOLED pure black: paint the window background before the first frame so even the
         // launch transition matches the in-app pure-black scheme (no dark-grey flash).
         if (dark && SettingsStore(this).peekAmoledDark()) {
-            window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(AndroidColor.BLACK))
+            window.setBackgroundDrawable(AndroidColor.BLACK.toDrawable())
         }
         // System-bar icon contrast follows the same choice (the auto style follows the system,
         // which can differ from the app's in-app dark mode).

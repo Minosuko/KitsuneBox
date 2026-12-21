@@ -179,7 +179,7 @@ fun ModuleScreen(
                         !enabled -> tr("Disabled")
                         else -> tr("Not running")
                     },
-                    destructive = running && load?.conflict == true,
+                    destructive = running && load.conflict == true,
                 )
             }
             if (omkInstalled || load != null) {

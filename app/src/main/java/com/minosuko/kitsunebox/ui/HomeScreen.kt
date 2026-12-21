@@ -246,15 +246,15 @@ fun HomeScreen(
                 badge = when {
                     pif.scanning -> tr("Scanning")
                     primary == null -> null
-                    pif.scan?.activePath != null -> tr("Recognized")
+                    pif.scan.activePath != null -> tr("Recognized")
                     else -> tr("No config")
                 },
                 badgeContainer = when {
-                    primary != null && pif.scan?.activePath != null -> scheme.primaryContainer
+                    primary != null && pif.scan.activePath != null -> scheme.primaryContainer
                     else -> scheme.surfaceVariant
                 },
                 badgeContent = when {
-                    primary != null && pif.scan?.activePath != null -> scheme.onPrimaryContainer
+                    primary != null && pif.scan.activePath != null -> scheme.onPrimaryContainer
                     else -> scheme.onSurfaceVariant
                 },
                 onClick = onOpenPif,
@@ -337,7 +337,7 @@ private fun HomeDeviceRootCard(
 
     val rootSubtitle = when {
         checking -> tr("Requesting authorization from the Root manager…")
-        granted -> root?.uid ?: tr("Obtained root shell")
+        granted -> root.uid ?: tr("Obtained root shell")
         root == null -> tr("Not checked yet")
         else -> root.message ?: tr("Not authorized")
     }
@@ -504,7 +504,7 @@ private fun HomeKeyboxModuleCard(
     val remaining = if (expiry != null) expiry - now else 0L
     val expired = expiry != null && remaining <= 0L
     val span = if (expiry != null) {
-        val start = meta?.earliestIssuedAt
+        val start = meta.earliestIssuedAt
         if (start != null && expiry > start) expiry - start else 30L * DayMillis
     } else {
         0L

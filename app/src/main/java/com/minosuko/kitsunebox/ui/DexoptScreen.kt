@@ -1,9 +1,10 @@
 package com.minosuko.kitsunebox.ui
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
+import androidx.core.net.toUri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
@@ -74,6 +75,9 @@ import ui.feice.mochi.basic.Text
  * dex2oat compile: choose the scope (user apps / all apps), mode (quicken / speed-profile / speed), threads (system level / 2 / 4 / 8 / all).
  * The start button is at the top with a small summary of the current settings below; progress is shown live and persisted, and can be resumed after interruption.
  */
+// REQUEST_IGNORE_BATTERY_OPTIMIZATIONS is the point of the keep-alive row: compilation must
+// survive doze on devices that kill background work. Sideloaded root tool, not a Play app.
+@SuppressLint("BatteryLife")
 @Composable
 fun DexoptScreen(
     state: AppState,
@@ -81,7 +85,6 @@ fun DexoptScreen(
     navigationIcon: @Composable () -> Unit,
     showToast: (String) -> Unit,
 ) {
-    LaunchedEffect(Unit) { viewModel.loadDexoptApps() }
     // Once Root is ready, if the accessibility keep-alive has been disabled by the system, it is re-enabled automatically via Root (the first time is still manual).
     LaunchedEffect(state.root?.granted) {
         if (state.root?.granted == true) viewModel.autoEnableAccessibility()
@@ -94,9 +97,12 @@ fun DexoptScreen(
 
     var permissionTick by remember { mutableIntStateOf(0) }
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, viewModel) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) permissionTick++
+            if (event == Lifecycle.Event.ON_RESUME) {
+                permissionTick++
+                viewModel.loadDexoptApps(force = true)
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -153,7 +159,7 @@ MochiLazyCompactTitleScaffold(
                 MochiButton(
                     onClick = { viewModel.startDexopt() },
                     style = MochiButtonStyle.Filled,
-                    enabled = !runtime.running && scopeCount > 0 && state.root?.granted == true,
+                    enabled = !runtime.running && !ui.loadingApps && scopeCount > 0 && state.root?.granted == true,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
@@ -186,6 +192,17 @@ MochiLazyCompactTitleScaffold(
                         color = scheme.outline,
                         modifier = Modifier.padding(top = 2.dp),
                     )
+                } else if (ui.apps.isEmpty()) {
+                    Text(
+                        ui.error ?: tr("No apps to compile"),
+                        style = MochiTheme.textStyles.footnote,
+                        color = scheme.onSurfaceVariant,
+                    )
+                    MochiButton(
+                        onClick = { viewModel.loadDexoptApps(force = true) },
+                        style = MochiButtonStyle.Tonal,
+                        modifier = Modifier.padding(top = 8.dp),
+                    ) { Text(tr("Reload app list")) }
                 }
             }
         }
@@ -317,7 +334,7 @@ MochiLazyCompactTitleScaffold(
                                 onClick = {
                                     val intent = Intent(
                                         Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                                        Uri.parse("package:${context.packageName}"),
+                                        "package:${context.packageName}".toUri(),
                                     )
                                     runCatching { context.startActivity(intent) }
                                         .onFailure { showToast(tr("The system provides no battery optimization settings page")) }

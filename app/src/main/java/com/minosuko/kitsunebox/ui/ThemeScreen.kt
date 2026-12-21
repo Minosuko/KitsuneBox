@@ -1,5 +1,6 @@
 package com.minosuko.kitsunebox.ui
 
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -22,10 +23,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.minosuko.kitsunebox.AppViewModel
 import com.minosuko.kitsunebox.data.AppSettings
+import com.minosuko.kitsunebox.data.AppearanceStyle
 import com.minosuko.kitsunebox.data.DarkMode
+import com.minosuko.kitsunebox.data.PaletteAlgorithm
 import com.minosuko.kitsunebox.data.SeedColors
+import com.minosuko.kitsunebox.data.TopBarStyle
 import com.minosuko.kitsunebox.i18n.tr
 import java.util.Locale
+import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import ui.feice.mochi.basic.MochiDropdown
@@ -131,35 +136,127 @@ fun ThemeScreen(
         mochiListSection(
             colors = glassColors,
             key = "theme-colors",
-            header = tr("Theme"),
+            header = tr("Appearance style"),
         ) {
-            row(key = "monet") {
-                MochiListRow(
-                    title = tr("Wallpaper colors"),
-                    trailing = { MochiSwitch(settings.monet, { viewModel.setMonet(it) }) },
+            row(key = "style") {
+                ThemeChoice(
+                    labels = persistentListOf(tr("Mochi"), tr("Nothing"), tr("iOS")),
+                    selected = settings.appearanceStyle.ordinal,
+                    onSelect = { viewModel.setAppearanceStyle(AppearanceStyle.entries[it]) },
                 )
             }
-            row(key = "seeds") {
-                ThemeColorDropdown(settings, viewModel::setKeyColor)
+            row(key = "serif-titles") {
+                MochiListRow(
+                    title = tr("Serif titles"),
+                    trailing = { MochiSwitch(settings.serifTitles, viewModel::setSerifTitles) },
+                )
+            }
+            if (settings.appearanceStyle == AppearanceStyle.MOCHI) {
+                row(key = "monet") {
+                    MochiListRow(
+                        title = tr("Wallpaper colors"),
+                        trailing = { MochiSwitch(settings.monet, viewModel::setMonet) },
+                    )
+                }
+                row(key = "palette-algorithm") {
+                    ThemeChoice(
+                        title = tr("Color palette"),
+                        labels = persistentListOf(tr("Tonal"), tr("Expressive"), tr("Vibrant"), tr("Neutral")),
+                        selected = settings.paletteAlgorithm.ordinal,
+                        onSelect = { viewModel.setPaletteAlgorithm(PaletteAlgorithm.entries[it]) },
+                    )
+                }
+                row(key = "seeds") {
+                    ThemeColorDropdown(settings, viewModel::setKeyColor)
+                }
+            }
+        }
+
+        mochiListSection(colors = glassColors, key = "materials", header = tr("Materials")) {
+            row(key = "power-saver") {
+                MochiListRow(
+                    title = tr("Power saver"),
+                    subtitle = tr("Turns off glass and reduces animation."),
+                    trailing = { MochiSwitch(settings.powerSaver, viewModel::setPowerSaver) },
+                )
             }
             row(key = "liquid-glass") {
                 MochiListRow(
                     title = tr("Liquid glass"),
-                    trailing = { MochiSwitch(settings.liquidGlass, { viewModel.setLiquidGlass(it) }) },
+                    subtitle = if (settings.powerSaver) tr("Disabled in power saver") else null,
+                    trailing = {
+                        MochiSwitch(
+                            checked = settings.liquidGlass && !settings.powerSaver,
+                            onCheckedChange = viewModel::setLiquidGlass,
+                            enabled = !settings.powerSaver,
+                        )
+                    },
                 )
             }
-            if (settings.liquidGlass) {
+            if (settings.liquidGlass && !settings.powerSaver) {
                 row(key = "glass-blur-only") {
                     MochiListRow(
-                        title = tr("Efficiency mode"),
+                        title = tr("Frosted glass"),
                         subtitle = tr("Blurs the background only, without refraction."),
-                        trailing = { MochiSwitch(settings.glassBlurOnly, { viewModel.setGlassBlurOnly(it) }) },
+                        trailing = { MochiSwitch(settings.glassBlurOnly, viewModel::setGlassBlurOnly) },
+                    )
+                }
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU && !settings.glassBlurOnly) {
+                    row(key = "legacy-glass") {
+                        MochiListRow(
+                            title = tr("Full glass on older Android versions"),
+                            trailing = {
+                                MochiSwitch(settings.legacyFullLiquidGlass, viewModel::setLegacyFullLiquidGlass)
+                            },
+                        )
+                    }
+                }
+            }
+            row(key = "top-bar") {
+                if (settings.powerSaver) {
+                    MochiListRow(title = tr("Top bar style"), value = tr("Solid fade"))
+                } else {
+                    ThemeOptionsDropdown(
+                        title = tr("Top bar style"),
+                        labels = persistentListOf(
+                            tr("Gradient blur"), tr("Frosted"), tr("Solid fade"), tr("Translucent fade"),
+                        ),
+                        selected = settings.topBarStyle.ordinal,
+                        onSelect = { viewModel.setTopBarStyle(TopBarStyle.entries[it]) },
+                    )
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                row(key = "scroll-blur") {
+                    val enabled = !settings.powerSaver && !settings.reduceMotion
+                    MochiListRow(
+                        title = tr("Scroll blur"),
+                        subtitle = tr("Adds motion blur to the Keybox list during fast scrolling."),
+                        trailing = {
+                            MochiSwitch(
+                                checked = settings.scrollBlur && enabled,
+                                onCheckedChange = viewModel::setScrollBlur,
+                                enabled = enabled,
+                            )
+                        },
                     )
                 }
             }
         }
 
         mochiListSection(colors = glassColors, key = "navigation", header = tr("Navigation")) {
+            row(key = "reduce-motion") {
+                MochiListRow(
+                    title = tr("Reduce motion"),
+                    trailing = {
+                        MochiSwitch(
+                            checked = settings.reduceMotion || settings.powerSaver,
+                            onCheckedChange = viewModel::setReduceMotion,
+                            enabled = !settings.powerSaver,
+                        )
+                    },
+                )
+            }
             row(key = "floating-bar") {
                 MochiListRow(
                     title = tr("Floating bottom bar"),
@@ -191,6 +288,7 @@ fun ThemeScreen(
                         value = settings.openCardAnimSpeed,
                         onValueChange = viewModel::setOpenCardAnimSpeed,
                         valueRange = 0.5f..2f,
+                        enabled = !settings.reduceMotion && !settings.powerSaver,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Spacer(Modifier.height(6.dp))
@@ -247,6 +345,56 @@ fun ThemeScreen(
 
         item(key = "bottom-space") {
             Spacer(Modifier.height(LocalMochiBottomBarInset.current + 24.dp))
+        }
+    }
+}
+
+@Composable
+private fun ThemeChoice(
+    labels: ImmutableList<String>,
+    selected: Int,
+    onSelect: (Int) -> Unit,
+    title: String? = null,
+) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp)) {
+        if (title != null) {
+            Text(title, style = MochiTheme.textStyles.bodyLarge)
+            Spacer(Modifier.height(8.dp))
+        }
+        MochiSegmentedControl(
+            selectedIndex = selected,
+            onSelect = onSelect,
+            items = labels,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+private fun ThemeOptionsDropdown(
+    title: String,
+    labels: ImmutableList<String>,
+    selected: Int,
+    onSelect: (Int) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val options = remember(labels) { labels.map { MochiItem(label = it) }.toImmutableList() }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp)) {
+        Text(title, style = MochiTheme.textStyles.bodyLarge)
+        Spacer(Modifier.height(6.dp))
+        MochiDropdown(
+            expanded = expanded,
+            onExpandedChange = { expanded = it },
+            items = options,
+            selectedIndex = selected,
+            onItemClick = { index ->
+                onSelect(index)
+                expanded = false
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(labels[selected], modifier = Modifier.weight(1f))
+            MochiLucideIcon("chevron-down", size = 16.dp)
         }
     }
 }

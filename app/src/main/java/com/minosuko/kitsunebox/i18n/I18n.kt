@@ -2,6 +2,7 @@ package com.minosuko.kitsunebox.i18n
 
 import android.content.Context
 import androidx.compose.runtime.getValue
+import androidx.core.content.edit
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -50,9 +51,7 @@ object I18n {
         revision++
         context.applicationContext
             .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_LANGUAGE, value.name)
-            .apply()
+            .edit { putString(KEY_LANGUAGE, value.name) }
     }
 
     /** Called from Application.onConfigurationChanged so SYSTEM mode follows a locale change. */

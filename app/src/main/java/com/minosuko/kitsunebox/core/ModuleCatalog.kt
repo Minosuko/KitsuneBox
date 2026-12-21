@@ -5,12 +5,15 @@ import android.util.AtomicFile
 import com.minosuko.kitsunebox.data.GitHubReleases
 import com.minosuko.kitsunebox.data.Http
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.net.SocketTimeoutException
 import java.util.Locale
 import com.minosuko.kitsunebox.i18n.tr
 
@@ -57,6 +60,29 @@ data class CatalogIndex(
             result += CatalogCategory("other", tr("Other"), Int.MAX_VALUE) to orphans
         }
         return result
+    }
+
+    fun search(query: String): List<CatalogModule> {
+        val term = query.trim()
+        if (term.isEmpty()) return emptyList()
+        val categoryTitles = categories.associate { it.id to tr(it.title) }
+        return modules.mapNotNull { module ->
+            val score = when {
+                module.name.equals(term, ignoreCase = true) -> 0
+                module.name.startsWith(term, ignoreCase = true) -> 1
+                module.id.equals(term, ignoreCase = true) -> 2
+                module.name.contains(term, ignoreCase = true) -> 3
+                module.id.contains(term, ignoreCase = true) -> 4
+                module.description?.contains(term, ignoreCase = true) == true -> 5
+                module.repo.contains(term, ignoreCase = true) -> 6
+                module.note?.contains(term, ignoreCase = true) == true -> 7
+                categoryTitles[module.category]?.contains(term, ignoreCase = true) == true -> 8
+                else -> return@mapNotNull null
+            }
+            score to module
+        }.sortedWith(compareBy<Pair<Int, CatalogModule>> { it.first }
+            .thenBy(String.CASE_INSENSITIVE_ORDER) { it.second.name })
+            .map { it.second }
     }
 }
 
@@ -159,6 +185,11 @@ object ModuleCatalogStore {
 
     /** Debug marker in asset names (must not be directly adjacent to letters, to avoid catching names like nodebug). */
     private val DEBUG_NAME = Regex("(^|[^a-z])debug([^a-z]|$)", RegexOption.IGNORE_CASE)
+    private val SPOOFED_NAME = Regex("(^|[^a-z])spoof(ed)?([^a-z]|$)", RegexOption.IGNORE_CASE)
+    private val ASSET_ABI = Regex(
+        "(?<![a-z0-9])(arm64-v8a|aarch64|arm64|armeabi-v7a|armv7a|armv7|x86[_-]64|x86)(?![a-z0-9])",
+        RegexOption.IGNORE_CASE,
+    )
 
     private fun dir(context: Context): File =
         File(context.filesDir, "catalog").apply { mkdirs() }
@@ -276,25 +307,38 @@ object ModuleCatalogStore {
             if (file.isFile) IndexResult(parseIndex(file.readText()), "Built-in repo", file.lastModified())
             else null
         }.getOrNull()
-        if (cached != null) return cached
-        return bundledIndex(context)
+        val bundled = bundledIndex(context)
+        return cached?.takeIf { it.index.version >= bundled.index.version } ?: bundled
     }
 
     /** Fetches the project's `modules/index.json` from GitHub (with a CDN fallback) and saves it as the built-in repo's own cache. */
     suspend fun refreshBuiltInIndex(context: Context): IndexResult = withContext(Dispatchers.IO) {
         var lastError: Throwable? = null
-        for (source in INDEX_URLS) {
+        val bundled = bundledIndex(context)
+        val urls = listOf(
+            "https://raw.githubusercontent.com/Minosuko/KitsuneBox/main/modules/index.json",
+            "https://cdn.jsdelivr.net/gh/Minosuko/KitsuneBox@main/modules/index.json",
+        )
+        var retainedLocalIndex = false
+        for (url in urls) {
             val result = runCatching {
-                val text = Http.getText(source.url)
+                val text = withTimeoutOrNull(8_000L) { Http.getText(url) }
+                    ?: throw SocketTimeoutException()
                 val index = parseIndex(text)
                 if (index.modules.isEmpty()) throw IllegalStateException(tr("No modules in the index"))
+                if (index.version < bundled.index.version) {
+                    retainedLocalIndex = true
+                    return@runCatching null
+                }
                 builtinIndexPath(context).writeText(text)
                 DiagLog.info("catalog", tr("Built-in index updated: {0} modules", index.modules.size))
                 IndexResult(index, "Built-in repo", System.currentTimeMillis())
             }
             result.getOrNull()?.let { return@withContext it }
             lastError = result.exceptionOrNull()
+            if (lastError is CancellationException) throw lastError
         }
+        if (retainedLocalIndex) return@withContext loadBuiltInIndex(context)
         throw lastError ?: IllegalStateException(tr("Index download failed"))
     }
 
@@ -584,8 +628,8 @@ object ModuleCatalogStore {
     }
 
     /**
-     * A single Release often contains both Debug and Release artifacts (the Debug one is larger),
-     * so taking the largest file would download the Debug package; therefore debug-named assets are excluded first, then apk is preferred over zip.
+     * Prefer standard packages compatible with the device. Among equivalent variants, prefer APKs
+     * over ZIPs and a matching ABI over an unmarked package.
      */
     private fun pickAsset(assets: List<ReleaseAsset>): ReleaseAsset? {
         fun usable(asset: ReleaseAsset) =
@@ -595,9 +639,27 @@ object ModuleCatalogStore {
 
         val pool = assets.filter(::usable)
         if (pool.isEmpty()) return null
-        val preferred = pool.filterNot(::isDebug).ifEmpty { pool }
-        preferred.filter { it.name.endsWith(".apk", true) }.maxByOrNull { it.size }?.let { return it }
-        return preferred.filter { it.name.endsWith(".zip", true) }.maxByOrNull { it.size }
+        fun normalizeAbi(abi: String) = when (abi.lowercase(Locale.ROOT)) {
+            "aarch64", "arm64" -> "arm64-v8a"
+            "armv7", "armv7a" -> "armeabi-v7a"
+            "x86-64" -> "x86_64"
+            else -> abi.lowercase(Locale.ROOT)
+        }
+        val abiOrder = android.os.Build.SUPPORTED_ABIS.map(::normalizeAbi)
+        return pool.mapNotNull { asset ->
+            val abis = ASSET_ABI.findAll(asset.name).map { normalizeAbi(it.value) }.toSet()
+            val rank = abiOrder.indexOfFirst { it in abis }
+            if (rank == -1 && abis.isNotEmpty()) return@mapNotNull null
+            asset to if (rank == -1) abiOrder.size else rank
+        }.minWithOrNull(compareBy<Pair<ReleaseAsset, Int>> {
+            when {
+                isDebug(it.first) -> 2
+                SPOOFED_NAME.containsMatchIn(it.first.name) -> 1
+                else -> 0
+            }
+        }.thenBy { !it.first.name.endsWith(".apk", true) }
+            .thenBy { it.second }
+            .thenByDescending { it.first.size })?.first
     }
 
     private fun parseRelease(repo: String, item: JSONObject): ModuleRelease {

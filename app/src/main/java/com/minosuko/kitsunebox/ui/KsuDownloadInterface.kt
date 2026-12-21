@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ContentValues
 import android.content.Intent
 import android.net.Uri
+import androidx.core.net.toUri
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Base64
@@ -37,7 +38,7 @@ internal class KsuDownloadInterface(private val activity: Activity) {
 
     @JavascriptInterface
     fun openExternal(url: String) {
-        val uri = Uri.parse(url)
+        val uri = url.toUri()
         if (destroyed || isSessionUrl(uri) || uri.scheme !in setOf("http", "https")) return
         activity.runOnUiThread {
             if (!destroyed) {
@@ -166,7 +167,7 @@ internal class KsuDownloadInterface(private val activity: Activity) {
     }
 
     private fun sessionId(id: String): String = if (id.startsWith("https://")) {
-        val uri = Uri.parse(id)
+        val uri = id.toUri()
         if (isSessionUrl(uri)) uri.pathSegments.singleOrNull().orEmpty() else ""
     } else {
         id

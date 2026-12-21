@@ -1,5 +1,6 @@
 package com.minosuko.kitsunebox.core
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
@@ -386,8 +387,7 @@ object AttestationChecker {
         preferStrongBox: Boolean,
     ): List<X509Certificate> {
         val pm = context.packageManager
-        val hasStrongBox = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
-            pm.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE)
+        val hasStrongBox = pm.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE)
         val canAttestIds = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             runCatching {
                 pm.hasSystemFeature("android.software.device_id_attestation")
@@ -402,7 +402,7 @@ object AttestationChecker {
                 .setDigests(KeyProperties.DIGEST_SHA256)
                 .apply {
                     if (attested) setAttestationChallenge(challenge.toByteArray())
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && strongBox) {
+                    if (strongBox) {
                         setIsStrongBoxBacked(true)
                     }
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && includeProps) {
@@ -538,6 +538,7 @@ object AttestationChecker {
      * The OEM root comes from the framework resource `android:array/vendor_required_attestation_certificates`,
      * the same data the reference implementation reads; Google roots are removed before comparing.
      */
+    @SuppressLint("DiscouragedApi") // framework resource, only reachable by name
     private fun isOemKey(context: Context, key: ByteArray): Boolean {
         val keys = oemKeys ?: synchronized(this) {
             oemKeys ?: runCatching {

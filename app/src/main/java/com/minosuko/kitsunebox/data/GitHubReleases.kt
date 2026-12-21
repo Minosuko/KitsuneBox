@@ -2,6 +2,7 @@ package com.minosuko.kitsunebox.data
 
 import android.content.Context
 import android.util.AtomicFile
+import androidx.core.content.edit
 import com.minosuko.kitsunebox.core.DiagLog
 import com.minosuko.kitsunebox.i18n.tr
 import kotlinx.coroutines.Dispatchers
@@ -32,7 +33,7 @@ internal object GitHubReleases {
     /** Deletes cached release documents and resets the shared rate-limit gate; both are rebuilt on demand. */
     fun clearCache(context: Context) {
         File(context.cacheDir, "github-releases").deleteRecursively()
-        context.getSharedPreferences("github-release-requests", Context.MODE_PRIVATE).edit().clear().apply()
+        context.getSharedPreferences("github-release-requests", Context.MODE_PRIVATE).edit { clear() }
     }
 
     suspend fun get(
@@ -79,7 +80,7 @@ internal object GitHubReleases {
                         ?.times(1000)?.takeIf { it > receivedAt }
                     val retryAt = maxOf(retry ?: 0, reset ?: 0).takeIf { it > receivedAt }
                         ?: (receivedAt + RECHECK_MS)
-                    quota.edit().putLong("retryAt", retryAt).apply()
+                    quota.edit { putLong("retryAt", retryAt) }
                 }
                 val body = when {
                     response.status == 304 && cached != null -> cached

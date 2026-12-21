@@ -321,7 +321,7 @@ object Http {
             )
             // On cancel, disconnect so the blocking read returns immediately instead of waiting for the timeout.
             completionHandle = currentCoroutineContext().job.invokeOnCompletion { cause ->
-                if (cause != null) runCatching { connection?.disconnect() }
+                if (cause != null) runCatching { connection.disconnect() }
             }
             val code = connection.responseCode
             if (readBody?.invoke(connection) == false) return@withContext ByteArray(0)

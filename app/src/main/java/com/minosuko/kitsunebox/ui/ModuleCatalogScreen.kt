@@ -17,13 +17,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,6 +69,8 @@ import ui.feice.mochi.theme.MochiTheme
 import ui.feice.mochi.basic.Text
 import coil3.compose.AsyncImage
 
+private const val CATALOG_PAGE_SIZE = 10
+
 /**
  * Modules Repo (level 1): the module tab hub. A search bar at the top filters the magiskmodule.com
  * directory (by name / id / description / category). Below it the module list is shown as cards with a
@@ -88,45 +92,56 @@ fun ModuleCatalogScreen(
     LaunchedEffect(Unit) { viewModel.loadCatalog() }
     val ui = state.catalog
     val scheme = MochiTheme.colorScheme
-    var query by remember { mutableStateOf(ui.searchQuery) }
-    // Pagination: start with the first page of 10, "Load more" / scrolling appends more.
-    var visibleCount by remember { mutableIntStateOf(10) }
+    var query by rememberSaveable { mutableStateOf(ui.searchQuery) }
+    val searchTerm = query.trim()
+    var visibleCount by rememberSaveable(searchTerm) { mutableIntStateOf(CATALOG_PAGE_SIZE) }
     val listState = rememberLazyListState()
 
-    // Debounced online search: each keystroke waits briefly, then filters the merged index.
-    LaunchedEffect(query) {
-        if (query.isBlank()) {
-            viewModel.searchOnlineModules("")
-            return@LaunchedEffect
-        }
-        delay(400)
-        viewModel.searchOnlineModules(query)
+    LaunchedEffect(searchTerm) {
+        if (searchTerm.isNotEmpty()) delay(400)
+        viewModel.searchOnlineModules(searchTerm)
     }
-    // Reset pagination only when the query changes. Keying this on the results list too made every
-    // load-more append shrink the list back to 10 items, which bounced the view to the top.
-    LaunchedEffect(query) { visibleCount = 10 }
 
-    // Automatic "load more": when the user scrolls near the bottom of the list we reveal the next
-    // page (or fetch the next server page during an online search) without needing to tap a button.
-    // The trigger is armed once per scroll-to-bottom: parking at the bottom must NOT re-fire it
-    // page after page (that read as an endless reload loop).
-    val totalItems = if (query.isNotBlank()) ui.searchResults.size else ui.index.modules.size
-    val searchPaging = query.isNotBlank() && ui.searchHasMore
-    val canLoadMore = visibleCount < totalItems || searchPaging
-    val nearBottom by derivedStateOf {
-        val layout = listState.layoutInfo
-        val last = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
-        last >= layout.totalItemsCount - 4 && layout.totalItemsCount > 0
+    val currentSearch = searchTerm.isNotEmpty() && searchTerm == ui.searchQuery
+    val modules = when {
+        searchTerm.isEmpty() -> ui.index.modules
+        currentSearch -> ui.searchResults
+        else -> emptyList()
     }
-    var autoLoadArmed by remember { mutableStateOf(true) }
-    LaunchedEffect(nearBottom) {
-        if (!nearBottom) autoLoadArmed = true
+    val shown = modules.take(visibleCount)
+    val canReveal = visibleCount < modules.size
+    val canFetch = currentSearch && ui.searchHasMore
+    val loadingMore = currentSearch && ui.searching
+    fun loadMore() {
+        if (visibleCount < modules.size) {
+            visibleCount += CATALOG_PAGE_SIZE
+        } else if (canFetch) {
+            visibleCount = modules.size + CATALOG_PAGE_SIZE
+            viewModel.searchMoreResults(searchTerm)
+        }
     }
-    LaunchedEffect(nearBottom, canLoadMore, ui.searching) {
-        if (nearBottom && autoLoadArmed && canLoadMore && !ui.searching) {
-            autoLoadArmed = false
-            if (query.isNotBlank()) viewModel.searchMoreResults()
-            else visibleCount += 10
+
+    val loadMoreKey = "load-more-${shown.lastOrNull()?.id}"
+    val autoLoad by rememberUpdatedState {
+        val canAutoLoad = if (canReveal) visibleCount == shown.size else canFetch && !ui.searchPageFailed
+        if (!loadingMore && canAutoLoad && listState.layoutInfo.visibleItemsInfo.any { it.key == loadMoreKey }) {
+            loadMore()
+        }
+    }
+    // Require actual forward scroll. Merely laying out an already-visible footer (on entry,
+    // after appending a page, or after a failed request) must not trigger another request.
+    LaunchedEffect(listState, searchTerm) {
+        var previousIndex = listState.firstVisibleItemIndex
+        var previousOffset = listState.firstVisibleItemScrollOffset
+        var wasScrolling = listState.isScrollInProgress
+        snapshotFlow {
+            Triple(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset, listState.isScrollInProgress)
+        }.collect { (index, offset, scrolling) ->
+            val movedForward = index > previousIndex || index == previousIndex && offset > previousOffset
+            previousIndex = index
+            previousOffset = offset
+            if (movedForward && (scrolling || wasScrolling)) autoLoad()
+            wasScrolling = scrolling
         }
     }
 
@@ -175,7 +190,7 @@ fun ModuleCatalogScreen(
                 )
                 Spacer(Modifier.width(8.dp))
                 MochiIconButton(
-                    onClick = { viewModel.searchOnlineModules(query) },
+                    onClick = { viewModel.searchOnlineModules(searchTerm, force = true) },
                     style = MochiButtonStyle.Tonal,
                     size = 40.dp,
                 ) { MochiLucideIcon("search", contentDescription = tr("Search")) }
@@ -184,7 +199,7 @@ fun ModuleCatalogScreen(
 
         // Full-list "Searching" placeholder only while there are no results yet: toggling the whole
         // list on every load-more page collapsed it and threw the scroll back to the top.
-        if (ui.searching && ui.searchResults.isEmpty()) {
+        if (searchTerm.isNotEmpty() && (!currentSearch || loadingMore && shown.isEmpty())) {
             item(key = "loading") {
                 Column(
                     Modifier
@@ -199,7 +214,6 @@ fun ModuleCatalogScreen(
                 }
             }
         } else {
-            val shown = (if (query.isNotBlank()) ui.searchResults else ui.index.modules).take(visibleCount)
             if (shown.isEmpty()) {
                 item(key = "empty") {
                     Column(
@@ -232,18 +246,14 @@ viewModel.installModuleZip(file.path) { onOpenInstallLog() }
                         )
                     }
                 }
-                // "Load more" when there are more pages to reveal. While searching, the server's next
-                // page is fetched; otherwise the locally-cached index is revealed in bigger chunks.
-                val total = if (query.isNotBlank()) ui.searchResults.size else ui.index.modules.size
-                val searchPaging = query.isNotBlank() && ui.searchHasMore
-                if (visibleCount < total || searchPaging) {
-                    item(key = "load-more") {
+                if (canReveal || canFetch) {
+                    item(key = loadMoreKey) {
                         Column(
                             Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 18.dp, vertical = 10.dp),
                         ) {
-                            if (ui.searching) {
+                            if (loadingMore) {
                                 // Keep the list in place while the next page loads (no collapse).
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     MochiProgressRing(progress = null, size = 20.dp)
@@ -252,10 +262,7 @@ viewModel.installModuleZip(file.path) { onOpenInstallLog() }
                                 }
                             } else {
                                 MochiButton(
-                                    onClick = {
-                                        if (query.isNotBlank()) viewModel.searchMoreResults()
-                                        else visibleCount += 10
-                                    },
+                                    onClick = ::loadMore,
                                     style = MochiButtonStyle.Tonal,
                                     modifier = Modifier.fillMaxWidth(),
                                 ) { Text(tr("Load more")) }

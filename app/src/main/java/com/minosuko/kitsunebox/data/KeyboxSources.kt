@@ -2,6 +2,7 @@ package com.minosuko.kitsunebox.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import com.minosuko.kitsunebox.core.DiagLog
 import com.minosuko.kitsunebox.core.KeyboxParser
 import com.minosuko.kitsunebox.core.RkpBrand
@@ -87,7 +88,7 @@ object KeyboxRepository {
 
     /** Clears the persisted device-source cache and the in-memory mirror; brand lookups start fresh. */
     fun clearBrandCache() {
-        brandPrefs?.edit()?.clear()?.apply()
+        brandPrefs?.edit { clear() }
         brandCache.clear()
     }
 
@@ -165,7 +166,7 @@ object KeyboxRepository {
         synchronized(brandCache) {
             val obj = JSONObject()
             for ((key, mfr) in brandCache) obj.put(key, mfr)
-            prefs.edit().putString(BRAND_PREFS_KEY, obj.toString()).apply()
+            prefs.edit { putString(BRAND_PREFS_KEY, obj.toString()) }
         }
     }
 

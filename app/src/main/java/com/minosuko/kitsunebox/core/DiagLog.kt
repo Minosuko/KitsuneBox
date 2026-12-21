@@ -89,10 +89,9 @@ object DiagLog {
         synchronized(lock) { buffer.clear(); _entries.value = emptyList() }
     }
 
-    fun dump(header: String): String = buildString {
+    fun dump(header: String, snapshot: List<LogEntry> = _entries.value): String = buildString {
         appendLine(header)
         appendLine("=".repeat(48))
-        val snapshot = _entries.value
         if (snapshot.isEmpty()) {
             appendLine(tr("(No logs)"))
         } else {

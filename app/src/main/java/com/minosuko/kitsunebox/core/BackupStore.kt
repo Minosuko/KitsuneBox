@@ -147,7 +147,7 @@ object BackupStore {
                 path = path,
                 fileName = fileName,
                 timestamp = when {
-                    useName -> fromName!!
+                    useName -> fromName
                     statMillis > 0 -> statMillis
                     fromName != null -> fromName
                     else -> 0L

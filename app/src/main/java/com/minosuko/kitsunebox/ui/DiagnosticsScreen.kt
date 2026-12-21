@@ -3,13 +3,19 @@ package com.minosuko.kitsunebox.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import com.minosuko.kitsunebox.AppState
 import com.minosuko.kitsunebox.AppViewModel
 import com.minosuko.kitsunebox.BuildConfig
@@ -18,8 +24,13 @@ import com.minosuko.kitsunebox.core.DiagLog
 import com.minosuko.kitsunebox.core.LogEntry
 import com.minosuko.kitsunebox.core.LogLevel
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import ui.feice.mochi.basic.MochiBarGroup
 import ui.feice.mochi.basic.MochiBarGroupItem
+import ui.feice.mochi.basic.MochiChip
+import ui.feice.mochi.basic.MochiChipGroup
 import ui.feice.mochi.basic.MochiDialog
 import ui.feice.mochi.basic.MochiDialogAction
 import ui.feice.mochi.basic.MochiDialogActionRole
@@ -45,11 +56,34 @@ fun DiagnosticsScreen(
     var crashReport by remember { mutableStateOf(CrashStore.read(context)) }
     // The log entry the user tapped, whose full (untruncated) message is shown in a dialog.
     var selectedLogEntry by remember { mutableStateOf<LogEntry?>(null) }
-    // Reverse order is computed only once per log change; it's done here because remember can't be called inside the list builder below.
-    val orderedLog = remember(log) { log.asReversed() }
+    var errorsOnly by rememberSaveable { mutableStateOf(false) }
+    val filteredLog = remember(log, errorsOnly) {
+        if (errorsOnly) log.filter { it.level != LogLevel.INFO } else log
+    }
+    val scope = rememberCoroutineScope()
+    val saveReport = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        if (uri != null) {
+            val report = buildReport(
+                state,
+                filteredLog,
+                crashReport,
+                if (errorsOnly) tr("Errors and warnings only") else tr("All"),
+            )
+            scope.launch {
+                val saved = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val output = context.contentResolver.openOutputStream(uri) ?: return@runCatching false
+                        output.bufferedWriter(Charsets.UTF_8).use { it.write(report) }
+                        true
+                    }.getOrDefault(false)
+                }
+                showToast(if (saved) tr("Diagnostics report saved") else tr("Could not save diagnostics report"))
+            }
+        }
+    }
     // Cap the rendered rows: compositing 600 glass list rows is measurably slower, and the tail
     // of the log is rarely what anyone reads.
-    val visibleLog = remember(orderedLog) { orderedLog.take(LOG_PREVIEW_LIMIT) }
+    val visibleLog = remember(filteredLog) { filteredLog.asReversed().take(LOG_PREVIEW_LIMIT) }
 
     fun copyToClipboard(text: String, label: String) {
         val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -58,7 +92,7 @@ fun DiagnosticsScreen(
     }
 
     val glassColors = glassListColors()
-MochiLazyCompactTitleScaffold(
+    MochiLazyCompactTitleScaffold(
         title = tr("Diagnostics"),
         subtitle = tr("Environment and logs"),
         navigationIcon = navigationIcon,
@@ -75,7 +109,7 @@ MochiLazyCompactTitleScaffold(
                     onClick = {
                         val errors = log.filter { it.level != LogLevel.INFO }
                         copyToClipboard(
-                            buildReport(state, errors.ifEmpty { log }, crashReport, tr("Errors and warnings only")),
+                            buildReport(state, errors, crashReport, tr("Errors and warnings only")),
                             tr("Error logs copied"),
                         )
                     },
@@ -96,7 +130,7 @@ MochiLazyCompactTitleScaffold(
                 MochiListRow(
                     title = "Root",
                     value = if (state.root?.granted == true) tr("Authorized") else tr("Not authorized"),
-                    subtitle = state.root?.manager?.let { "$it\n${state.root?.message ?: state.root?.uid.orEmpty()}" }
+                    subtitle = state.root?.manager?.let { "$it\n${state.root.message ?: state.root.uid.orEmpty()}" }
                         ?: state.root?.message,
                 )
             }
@@ -112,6 +146,13 @@ MochiLazyCompactTitleScaffold(
             key = "actions",
             header = tr("Maintenance"),
         ) {
+            row(key = "export") {
+                MochiListRow(
+                    title = tr("Save diagnostics report"),
+                    leading = { MochiLucideIcon("download") },
+                    onClick = { saveReport.launch("KitsuneBox-diagnostics.txt") },
+                )
+            }
             row(key = "clear") {
                 MochiListRow(
                     title = tr("Clear logs"),
@@ -156,8 +197,20 @@ MochiLazyCompactTitleScaffold(
             key = "logs",
             header = tr("Recent logs"),
         ) {
+            row(key = "log-filter") {
+                MochiChipGroup(wrap = true, contentPadding = PaddingValues(12.dp)) {
+                    MochiChip(tr("All"), selected = !errorsOnly, onClick = { errorsOnly = false })
+                    MochiChip(
+                        tr("Errors and warnings only"),
+                        selected = errorsOnly,
+                        onClick = { errorsOnly = true },
+                    )
+                }
+            }
             if (log.isEmpty()) {
                 row(key = "empty") { MochiListRow(tr("No logs yet"), subtitle = tr("Actions will leave records here")) }
+            } else if (visibleLog.isEmpty()) {
+                row(key = "no-matches") { MochiListRow(tr("(No logs)")) }
             } else {
                 rows(count = visibleLog.size, key = { index -> index }) { index ->
                     val entry = visibleLog[index]
@@ -218,15 +271,15 @@ private fun buildReport(
         appendLine(tr("System: {0} / {1}", state.root?.androidVersion ?: tr("Unknown"), state.root?.deviceModel ?: tr("Unknown")))
         appendLine(tr("Root: {0} / {1}", if (state.root?.granted == true) tr("Authorized") else tr("Not authorized"), state.root?.manager ?: tr("Unknown")))
         appendLine(tr("Replacement target: {0}", state.targetPath ?: tr("Undetermined")))
-        appendLine(tr("Module: {0}", if (state.scan?.module?.installed == true) tr("Installed {0}", state.scan?.module?.version ?: "") else tr("Not installed")))
+        appendLine(tr("Module: {0}", if (state.scan?.module?.installed == true) tr("Installed {0}", state.scan.module.version ?: "") else tr("Not installed")))
         appendLine(tr("Filter: {0}", filterLabel))
     }
     return buildString {
-        appendLine(DiagLog.dump(header))
+        appendLine(DiagLog.dump(header, log))
         if (crashReport != null) {
             appendLine()
             appendLine(tr("===== Last crash ====="))
-            appendLine(crashReport)
+            appendLine(DiagLog.redact(crashReport))
         }
     }
 }

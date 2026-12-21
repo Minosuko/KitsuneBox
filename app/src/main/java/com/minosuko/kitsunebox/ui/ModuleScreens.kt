@@ -21,12 +21,15 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -35,9 +38,11 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.minosuko.kitsunebox.AppState
 import com.minosuko.kitsunebox.AppViewModel
+import com.minosuko.kitsunebox.core.CatalogCategory
 import com.minosuko.kitsunebox.core.CatalogModule
 import com.minosuko.kitsunebox.i18n.tr
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.collections.immutable.persistentListOf
 import ui.feice.mochi.basic.MochiActivityIndicator
 import ui.feice.mochi.basic.MochiButton
@@ -157,20 +162,38 @@ fun BuiltInCategoryScreen(
     val catalog = state.catalog
     val glassColors = glassListColors()
     val grouped = bi.index.grouped()
-    val groups = if (categoryId == "all") grouped else grouped.filter { it.first.id == categoryId }
-    val title = if (categoryId == "all") tr("All") else tr(groups.firstOrNull()?.first?.title ?: "All")
+    val categoryGroups = if (categoryId == "all") grouped else grouped.filter { it.first.id == categoryId }
+    val title = if (categoryId == "all") tr("All") else tr(categoryGroups.firstOrNull()?.first?.title ?: "All")
+    var query by rememberSaveable(categoryId) { mutableStateOf("") }
+    val matches = if (query.isBlank()) emptyList() else {
+        val allowedIds = categoryGroups.flatMap { it.second }.mapTo(hashSetOf()) { it.id }
+        bi.index.search(query).filter { it.id in allowedIds }
+    }
+    val groups = when {
+        query.isBlank() -> categoryGroups
+        matches.isEmpty() -> emptyList()
+        else -> listOf(CatalogCategory("results", title, 0) to matches)
+    }
 
     MochiLazyCompactTitleScaffold(
         title = title,
         subtitle = tr("{0} modules", groups.sumOf { it.second.size }),
         navigationIcon = navigationIcon,
     ) {
+        item(key = "search") {
+            MochiTextField(
+                query,
+                { query = it },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
+                placeholder = tr("Search modules…"),
+            )
+        }
         if (groups.isEmpty()) {
             mochiListSection(colors = glassColors, key = "empty") {
                 row(key = "empty-row") {
                     MochiListRow(
-                        title = tr("No modules"),
-                        subtitle = tr("Tap refresh to reload the built-in repository"),
+                        title = if (query.isBlank()) tr("No modules") else tr("No modules found"),
+                        subtitle = if (query.isBlank()) tr("Tap refresh to reload the built-in repository") else tr("Try a different keyword"),
                     )
                 }
             }
@@ -179,7 +202,11 @@ fun BuiltInCategoryScreen(
                 mochiListSection(colors = glassColors,
                     key = "cat-${category.id}",
                     // Only label the section when several categories share the screen ("All").
-                    header = if (categoryId == "all") tr("{0} ({1})", tr(category.title), modules.size) else null,
+                    header = when {
+                        query.isNotBlank() -> tr("{0} results", modules.size)
+                        categoryId == "all" -> tr("{0} ({1})", tr(category.title), modules.size)
+                        else -> null
+                    },
                 ) {
                     modules.forEach { module ->
                         item(key = module.id) {
@@ -418,12 +445,16 @@ fun InstallLogScreen(
                     ) { Text(tr("Close")) }
                     Spacer(Modifier.height(8.dp))
                     // Copy the whole log to the clipboard (handy for bug reports).
-                    val clipboard = LocalClipboardManager.current
+                    val clipboard = LocalClipboard.current
+                    val copyScope = rememberCoroutineScope()
                     val toastContext = LocalContext.current
                     var confirmReboot by remember { mutableStateOf(false) }
                     MochiButton(
                         onClick = {
-                            clipboard.setText(AnnotatedString(log.joinToString("\n") { it.text }))
+                            val text = log.joinToString("\n") { it.text }
+                            copyScope.launch {
+                                clipboard.setClipEntry(ClipEntry(android.content.ClipData.newPlainText("log", text)))
+                            }
                             android.widget.Toast.makeText(
                                 toastContext,
                                 tr("Log copied to clipboard"),

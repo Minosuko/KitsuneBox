@@ -1,6 +1,7 @@
 package com.minosuko.kitsunebox.data
 
 import android.content.Context
+import androidx.core.content.edit
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -44,7 +45,7 @@ class PifGoogleCache(context: Context) {
             )
         }
         val json = JSONObject().put("fetchedAt", fetchedAt).put("items", array)
-        prefs.edit().putString(KEY_DEVICES, json.toString()).apply()
+        prefs.edit { putString(KEY_DEVICES, json.toString()) }
     }
 
     fun loadBuild(codename: String, channel: PifChannel): CachedGoogleBuild? {
@@ -79,12 +80,12 @@ class PifGoogleCache(context: Context) {
             .put("track", build.track)
             .put("securityPatch", build.securityPatch)
             .put("fingerprint", build.fingerprint)
-        prefs.edit().putString(buildKey(build.codename, build.channel), json.toString()).apply()
+        prefs.edit { putString(buildKey(build.codename, build.channel), json.toString()) }
     }
 
     /** Removes every cached device list and build; they are re-fetched from Google when needed. */
     fun clear() {
-        prefs.edit().clear().apply()
+        prefs.edit { clear() }
     }
 
     /** Number of cached keys (device list + builds); 0 when empty. */

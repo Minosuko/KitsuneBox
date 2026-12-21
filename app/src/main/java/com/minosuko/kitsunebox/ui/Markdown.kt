@@ -11,14 +11,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.text.ClickableText
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -38,8 +40,6 @@ import ui.feice.mochi.theme.MochiTheme
  * Deliberately tiny on purpose: a full Markdown/HTML stack would outweigh the benefit for module
  * descriptions, which use a handful of forms in practice.
  */
-
-private const val TAG_LINK = "MD_LINK"
 
 /**
  * Module descriptions are served by magiskmodule.com, which writes its images as root-relative
@@ -236,23 +236,25 @@ private fun inlineMarkdown(
             g[G_IMAGE_URL] != null -> {
                 // Inline image: rendered as a tappable image link (block images display for real).
                 val alt = g[G_IMAGE_ALT]!!.value
-                append(if (alt.isBlank()) "\uD83D\uDDBC" else "\uD83D\uDDBC $alt")
-                addStyle(
-                    SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline),
-                    start,
-                    length,
+                pushLink(
+                    LinkAnnotation.Url(
+                        g[G_IMAGE_URL]!!.value,
+                        TextLinkStyles(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)),
+                    ),
                 )
-                addStringAnnotation(TAG_LINK, g[G_IMAGE_URL]!!.value, start, length)
+                append(if (alt.isBlank()) "\uD83D\uDDBC" else "\uD83D\uDDBC $alt")
+                pop()
             }
 
             g[G_LINK_URL] != null -> {
-                append(g[G_LINK_TEXT]!!.value)
-                addStyle(
-                    SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline),
-                    start,
-                    length,
+                pushLink(
+                    LinkAnnotation.Url(
+                        g[G_LINK_URL]!!.value,
+                        TextLinkStyles(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)),
+                    ),
                 )
-                addStringAnnotation(TAG_LINK, g[G_LINK_URL]!!.value, start, length)
+                append(g[G_LINK_TEXT]!!.value)
+                pop()
             }
 
             g[G_BOLD] != null -> {
@@ -303,18 +305,14 @@ fun MarkdownText(
     // Plain, non-composable: converts one block's text to a styled AnnotatedString.
     fun styled(text: String) = inlineMarkdown(text, scheme.primary, scheme.surfaceContainerHigh)
 
-    // All text blocks render through this (links included): the click handler opens tagged URLs.
+    // All text blocks render through this (links included): LinkAnnotation.Url entries open their
+    // URL through the system when tapped, no explicit click handler needed.
     @Composable
     fun MdText(text: AnnotatedString, blockStyle: TextStyle, blockModifier: Modifier = Modifier) {
-        ClickableText(
+        BasicText(
             text = text,
             style = blockStyle,
             modifier = blockModifier,
-            onClick = { offset ->
-                text.getStringAnnotations(TAG_LINK, offset, offset).firstOrNull()?.let { link ->
-                    runCatching { uriHandler.openUri(link.item) }
-                }
-            },
         )
     }
 

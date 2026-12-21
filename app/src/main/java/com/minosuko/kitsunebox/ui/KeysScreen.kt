@@ -51,6 +51,8 @@ import com.minosuko.kitsunebox.i18n.tr
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.list.rows
 import ui.feice.mochi.theme.MochiMaterials
+import ui.feice.mochi.anim.mochiReduceMotion
+import ui.feice.mochi.effect.scroll.mochiVelocityBlur
 import ui.feice.mochi.theme.MochiMaterialsScope
 import ui.feice.mochi.theme.MochiTheme
 import ui.feice.mochi.basic.Text
@@ -63,10 +65,12 @@ fun KeysScreen(
     showToast: (String) -> Unit,
     openBrowser: (String) -> Unit,
     showGreenBadge: Boolean = true,
+    scrollBlur: Boolean = false,
     onOpenPreview: () -> Unit = {},
 ) {
     LaunchedEffect(Unit) { viewModel.ensureKeysLoaded() }
     val listState = rememberLazyListState()
+    val blurRows = scrollBlur && !mochiReduceMotion()
     val canScroll = listState.canScrollForward || listState.canScrollBackward
     val libraryRefresh: (suspend () -> Unit)? = if (canScroll) ({ viewModel.refreshKeys() }) else null
     var selected by remember { mutableStateOf<KeyboxItem?>(null) }
@@ -342,7 +346,20 @@ fun KeysScreen(
                         } else {
                             null
                         }
-                        Column(Modifier.fillMaxWidth()) {
+                         Column(
+                             Modifier.fillMaxWidth().then(
+                                 if (blurRows) {
+                                     Modifier.mochiVelocityBlur(
+                                         state = listState,
+                                         maxBlur = 5.dp,
+                                         deadZoneVelocity = 1200.dp,
+                                         fullBlurVelocity = 4200.dp,
+                                     )
+                                 } else {
+                                     Modifier
+                                 },
+                             ),
+                         ) {
                             MochiListRow(
                                 title = item.name,
                                 subtitle = subtitleOf(item),

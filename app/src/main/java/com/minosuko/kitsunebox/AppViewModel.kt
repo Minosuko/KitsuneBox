@@ -65,6 +65,9 @@ import com.minosuko.kitsunebox.core.shQuote
 import com.minosuko.kitsunebox.core.TrickyStoreScan
 import com.minosuko.kitsunebox.core.TrickyStoreScanner
 import com.minosuko.kitsunebox.data.AppSettings
+import com.minosuko.kitsunebox.data.AppearanceStyle
+import com.minosuko.kitsunebox.data.PaletteAlgorithm
+import com.minosuko.kitsunebox.data.TopBarStyle
 import com.minosuko.kitsunebox.data.currentBootId
 import com.minosuko.kitsunebox.data.DarkMode
 import com.minosuko.kitsunebox.data.DownloadCancelledException
@@ -162,6 +165,7 @@ data class CatalogUi(
     val searchPage: Int = 1,
     /** Whether more server-side search pages may follow the one currently shown. */
     val searchHasMore: Boolean = false,
+    val searchPageFailed: Boolean = false,
 )
 
 data class DownloadProgress(
@@ -2078,9 +2082,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** The app list changes rarely; a 5-minute cache avoids re-listing on every screen visit. */
     private var dexoptAppsLoadedAt = 0L
+    private var dexoptRescanRequested = false
 
     fun loadDexoptApps(force: Boolean = false) {
-        if (_state.value.dexopt.loadingApps) return
+        if (_state.value.dexopt.loadingApps) {
+            if (force) dexoptRescanRequested = true
+            return
+        }
         val cached = _state.value.dexopt.apps
         val fresh = cached.isNotEmpty() &&
             System.currentTimeMillis() - dexoptAppsLoadedAt < 5 * 60_000L
@@ -2100,6 +2108,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         error = apps.exceptionOrNull()?.let { tr("Failed to read app list: {0}", it.message) },
                     ),
                 )
+            }
+            if (dexoptRescanRequested) {
+                dexoptRescanRequested = false
+                loadDexoptApps(force = true)
             }
         }
     }
@@ -2375,9 +2387,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private var catalogSearchJob: kotlinx.coroutines.Job? = null
+
     /** Online module search (magiskmodule.com): queries the directory server-side with the keyword + page. */
-    fun searchOnlineModules(query: String) {
+    fun searchOnlineModules(query: String, force: Boolean = false) {
         val q = query.trim()
+        val current = _state.value.catalog
+        if (!force && current.searchQuery == q && (q.isEmpty() || current.searching || current.searchDone)) return
+        catalogSearchJob?.cancel()
         _state.update {
             it.copy(
                 catalog = it.catalog.copy(
@@ -2387,11 +2404,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     searchResults = emptyList(),
                     searchPage = 1,
                     searchHasMore = false,
+                    searchPageFailed = false,
                 ),
             )
         }
         if (q.isEmpty()) return
-        viewModelScope.launch {
+        catalogSearchJob = viewModelScope.launch {
             val source = ModuleCatalogStore.INDEX_SOURCES
                 .firstOrNull { it.format == com.minosuko.kitsunebox.core.ModuleCatalogStore.SourceFormat.MAGISKMODULE }
             if (source != null) {
@@ -2399,18 +2417,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     withContext(Dispatchers.IO) {
                         ModuleCatalogStore.searchMagiskModule(source, q, 1)
                     }
-                } catch (t: Throwable) {
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
                     emptyList()
                 }
                 if (page.isNotEmpty()) {
                     _state.update {
                         it.copy(
                             catalog = it.catalog.copy(
-                                searchResults = page,
+                                searchResults = page.distinctBy { it.id },
                                 searching = false,
                                 searchDone = true,
                                 searchPage = 1,
-                                searchHasMore = page.size > 0,
+                                searchHasMore = true,
                             ),
                         )
                     }
@@ -2442,21 +2462,29 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Loads the next server-side search page and appends it to the current results ("Load more"). */
-    fun searchMoreResults() {
+    fun searchMoreResults(expectedQuery: String) {
         val state = _state.value
         val q = state.catalog.searchQuery
-        if (q.isEmpty() || state.catalog.searching) return
+        if (q.isEmpty() || q != expectedQuery || state.catalog.searching || !state.catalog.searchHasMore) return
         val nextPage = state.catalog.searchPage + 1
-        _state.update { it.copy(catalog = it.catalog.copy(searching = true)) }
-        viewModelScope.launch {
+        _state.update { it.copy(catalog = it.catalog.copy(searching = true, searchPageFailed = false)) }
+        catalogSearchJob = viewModelScope.launch {
             val source = ModuleCatalogStore.INDEX_SOURCES
                 .firstOrNull { it.format == com.minosuko.kitsunebox.core.ModuleCatalogStore.SourceFormat.MAGISKMODULE }
             val more = try {
                 if (source != null) withContext(Dispatchers.IO) {
                     ModuleCatalogStore.searchMagiskModule(source, q, nextPage)
                 } else emptyList()
-            } catch (t: Throwable) {
-                emptyList()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                _state.update {
+                    it.copy(
+                        catalog = it.catalog.copy(searching = false, searchPageFailed = true),
+                        message = tr("Could not load more modules: {0}", failure.message ?: tr("Network unavailable")),
+                    )
+                }
+                return@launch
             }
             // "Stop when there is nothing in the next page": only continue while the newly fetched
             // page actually brings unseen modules. A server that repeats the same items on pages past
@@ -3312,7 +3340,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) { runCatching { Shell.su("reboot", 30_000L) } }
             if (result.getOrNull()?.ok != true) {
-                _state.update { it.copy(message = tr("Reboot failed: {0}", result?.exceptionOrNull()?.message ?: "no root")) }
+                _state.update { it.copy(message = tr("Reboot failed: {0}", result.exceptionOrNull()?.message ?: "no root")) }
             }
         }
     }
@@ -3539,6 +3567,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setMonet(enabled: Boolean) = updateSettings { it.copy(monet = enabled) }
+    fun setAppearanceStyle(style: AppearanceStyle) = updateSettings { it.copy(appearanceStyle = style) }
+    fun setPaletteAlgorithm(algorithm: PaletteAlgorithm) = updateSettings { it.copy(paletteAlgorithm = algorithm) }
+    fun setTopBarStyle(style: TopBarStyle) = updateSettings { it.copy(topBarStyle = style) }
+    fun setSerifTitles(enabled: Boolean) = updateSettings { it.copy(serifTitles = enabled) }
+    fun setLegacyFullLiquidGlass(enabled: Boolean) = updateSettings { it.copy(legacyFullLiquidGlass = enabled) }
+    fun setPowerSaver(enabled: Boolean) = updateSettings { it.copy(powerSaver = enabled) }
+    fun setReduceMotion(enabled: Boolean) = updateSettings { it.copy(reduceMotion = enabled) }
+    fun setScrollBlur(enabled: Boolean) = updateSettings { it.copy(scrollBlur = enabled) }
 
     fun setKeyColor(color: Long?) = updateSettings { it.copy(keyColor = color) }
 

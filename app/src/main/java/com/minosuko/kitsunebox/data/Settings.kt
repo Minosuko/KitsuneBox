@@ -1,8 +1,12 @@
 package com.minosuko.kitsunebox.data
 
 import android.content.Context
+import androidx.core.content.edit
 
 enum class DarkMode { SYSTEM, LIGHT, DARK }
+enum class AppearanceStyle { MOCHI, NOTHING, IOS }
+enum class PaletteAlgorithm { TONAL, EXPRESSIVE, VIBRANT, NEUTRAL }
+enum class TopBarStyle { GRADIENT_BLUR, FROSTED, SOLID_FADE, TRANSLUCENT_FADE }
 
 /** User-tunable options, persisted in SharedPreferences. */
 data class AppSettings(
@@ -76,6 +80,14 @@ data class AppSettings(
     val openCardAnimSpeed: Float = 1f,
     /** Whether the PIF fingerprint picker is using the custom fingerprint instead of a Pixel build. */
     val pifCustomSelected: Boolean = false,
+    val appearanceStyle: AppearanceStyle = AppearanceStyle.MOCHI,
+    val paletteAlgorithm: PaletteAlgorithm = PaletteAlgorithm.TONAL,
+    val topBarStyle: TopBarStyle = TopBarStyle.GRADIENT_BLUR,
+    val serifTitles: Boolean = false,
+    val legacyFullLiquidGlass: Boolean = false,
+    val powerSaver: Boolean = false,
+    val reduceMotion: Boolean = false,
+    val scrollBlur: Boolean = false,
 )
 
 /** The current kernel boot id; changes on every reboot. Used to expire "awaiting reboot" markers. */
@@ -126,6 +138,14 @@ class SettingsStore(context: Context) {
         liquidGlass = prefs.getBoolean(KEY_LIQUID_GLASS, false),
         floatingBottomBar = prefs.getBoolean(KEY_FLOATING_BOTTOM_BAR, true),
         glassBlurOnly = prefs.getBoolean(KEY_GLASS_BLUR_ONLY, false),
+        appearanceStyle = enumPref(KEY_APPEARANCE_STYLE, AppearanceStyle.MOCHI),
+        paletteAlgorithm = enumPref(KEY_PALETTE_ALGORITHM, PaletteAlgorithm.TONAL),
+        topBarStyle = enumPref(KEY_TOP_BAR_STYLE, TopBarStyle.GRADIENT_BLUR),
+        serifTitles = prefs.getBoolean(KEY_SERIF_TITLES, false),
+        legacyFullLiquidGlass = prefs.getBoolean(KEY_LEGACY_GLASS, false),
+        powerSaver = prefs.getBoolean(KEY_POWER_SAVER, false),
+        reduceMotion = prefs.getBoolean(KEY_REDUCE_MOTION, false),
+        scrollBlur = prefs.getBoolean(KEY_SCROLL_BLUR, false),
         catalogSources = prefs.getString(KEY_CATALOG_SOURCES, null)
             ?.split(',')
             ?.mapTo(linkedSetOf()) { it.trim() }
@@ -157,47 +177,68 @@ class SettingsStore(context: Context) {
     )
 
     fun save(settings: AppSettings) {
-        prefs.edit()
-            .putString(KEY_DARK_MODE, settings.darkMode.name)
-            .putBoolean(KEY_AMOLED, settings.amoledDark)
-            .putBoolean(KEY_MONET, settings.monet)
-            .putLong(KEY_COLOR, settings.keyColor ?: 0L)
-            .putBoolean(KEY_PREDICTIVE, settings.predictiveBack)
-            .putBoolean(KEY_SWIPE_TABS, settings.swipeTabs)
-            .putBoolean(KEY_AUTO_ROOT, settings.autoCheckRoot)
-            .putBoolean(KEY_GREEN_BADGE, settings.showGreenBadge)
-            .putBoolean(KEY_ARCHIVED, settings.showArchivedByDefault)
-            .putString(KEY_TARGET, settings.savedTarget)
-            .putInt(KEY_KEEP_BACKUPS, settings.keepBackups)
-            .putBoolean(KEY_REQUIRE_CREDENTIAL, settings.requireCredential)
-            .putBoolean(KEY_AUTO_ACCESSIBILITY, settings.autoRestoreAccessibility)
-            .putBoolean(KEY_SECURE_SCREEN, settings.secureScreen)
-            .putBoolean(KEY_ATTEST_DETAILS, settings.attestationShowDetails)
-            .putInt(KEY_ATTEST_TIMEOUT, settings.attestationTimeoutSec)
-            .putFloat(KEY_TEXT_SCALE, settings.textScale)
-            .putBoolean(KEY_LIQUID_GLASS, settings.liquidGlass)
-            .putBoolean(KEY_FLOATING_BOTTOM_BAR, settings.floatingBottomBar)
-            .putBoolean(KEY_GLASS_BLUR_ONLY, settings.glassBlurOnly)
-            .putString(KEY_CATALOG_SOURCES, settings.catalogSources.sorted().joinToString(","))
-            .putString(KEY_AWAITING_REBOOT_IDS, settings.awaitingRebootIds.sorted().joinToString(","))
-            .putString(KEY_AWAITING_REBOOT_BOOT_ID, settings.awaitingRebootBootId)
-            .putString(KEY_KNOWN_MODULE_IDS, settings.knownModuleIds.sorted().joinToString(","))
-            .putBoolean(KEY_CUSTOM_BACKGROUND, settings.customBackground)
-            .putString(KEY_BACKGROUND_PATH, settings.backgroundPath)
-            .putBoolean(KEY_BACKGROUND_GRADIENT, settings.backgroundGradient)
-            .putFloat(KEY_OPEN_CARD_ANIM_SPEED, settings.openCardAnimSpeed)
-            .putBoolean(KEY_PIF_CUSTOM_SELECTED, settings.pifCustomSelected)
-            .putBoolean(KEY_KB_AUTO_UPDATE, settings.keyboxAutoUpdate)
-            .putString(KEY_KB_PRIMARY, settings.keyboxPrimarySource)
-            .putString(KEY_KB_FALLBACK, settings.keyboxFallbackSource)
-            .putString(KEY_RKP_SEED, settings.rkpSeed)
-            .putString(KEY_RKP_TOKEN, settings.rkpToken)
-            .putString(KEY_RKP_SIGNING, settings.rkpSigningKeyboxPath)
-            .putLong(KEY_KB_AUTO_AT, settings.keyboxAutoUpdatedAt)
-            .apply()
+        prefs.edit {
+            putString(KEY_DARK_MODE, settings.darkMode.name)
+            putBoolean(KEY_AMOLED, settings.amoledDark)
+            putBoolean(KEY_MONET, settings.monet)
+            putLong(KEY_COLOR, settings.keyColor ?: 0L)
+            putBoolean(KEY_PREDICTIVE, settings.predictiveBack)
+            putBoolean(KEY_SWIPE_TABS, settings.swipeTabs)
+            putBoolean(KEY_AUTO_ROOT, settings.autoCheckRoot)
+            putBoolean(KEY_GREEN_BADGE, settings.showGreenBadge)
+            putBoolean(KEY_ARCHIVED, settings.showArchivedByDefault)
+            putString(KEY_TARGET, settings.savedTarget)
+            putInt(KEY_KEEP_BACKUPS, settings.keepBackups)
+            putBoolean(KEY_REQUIRE_CREDENTIAL, settings.requireCredential)
+            putBoolean(KEY_AUTO_ACCESSIBILITY, settings.autoRestoreAccessibility)
+            putBoolean(KEY_SECURE_SCREEN, settings.secureScreen)
+            putBoolean(KEY_ATTEST_DETAILS, settings.attestationShowDetails)
+            putInt(KEY_ATTEST_TIMEOUT, settings.attestationTimeoutSec)
+            putFloat(KEY_TEXT_SCALE, settings.textScale)
+            putBoolean(KEY_LIQUID_GLASS, settings.liquidGlass)
+            putBoolean(KEY_FLOATING_BOTTOM_BAR, settings.floatingBottomBar)
+            putBoolean(KEY_GLASS_BLUR_ONLY, settings.glassBlurOnly)
+            putString(KEY_APPEARANCE_STYLE, settings.appearanceStyle.name)
+            putString(KEY_PALETTE_ALGORITHM, settings.paletteAlgorithm.name)
+            putString(KEY_TOP_BAR_STYLE, settings.topBarStyle.name)
+            putBoolean(KEY_SERIF_TITLES, settings.serifTitles)
+            putBoolean(KEY_LEGACY_GLASS, settings.legacyFullLiquidGlass)
+            putBoolean(KEY_POWER_SAVER, settings.powerSaver)
+            putBoolean(KEY_REDUCE_MOTION, settings.reduceMotion)
+            putBoolean(KEY_SCROLL_BLUR, settings.scrollBlur)
+            putString(KEY_CATALOG_SOURCES, settings.catalogSources.sorted().joinToString(","))
+            putString(KEY_AWAITING_REBOOT_IDS, settings.awaitingRebootIds.sorted().joinToString(","))
+            putString(KEY_AWAITING_REBOOT_BOOT_ID, settings.awaitingRebootBootId)
+            putString(KEY_KNOWN_MODULE_IDS, settings.knownModuleIds.sorted().joinToString(","))
+            putBoolean(KEY_CUSTOM_BACKGROUND, settings.customBackground)
+            putString(KEY_BACKGROUND_PATH, settings.backgroundPath)
+            putBoolean(KEY_BACKGROUND_GRADIENT, settings.backgroundGradient)
+            putFloat(KEY_OPEN_CARD_ANIM_SPEED, settings.openCardAnimSpeed)
+            putBoolean(KEY_PIF_CUSTOM_SELECTED, settings.pifCustomSelected)
+            putBoolean(KEY_KB_AUTO_UPDATE, settings.keyboxAutoUpdate)
+            putString(KEY_KB_PRIMARY, settings.keyboxPrimarySource)
+            putString(KEY_KB_FALLBACK, settings.keyboxFallbackSource)
+            putString(KEY_RKP_SEED, settings.rkpSeed)
+            putString(KEY_RKP_TOKEN, settings.rkpToken)
+            putString(KEY_RKP_SIGNING, settings.rkpSigningKeyboxPath)
+            putLong(KEY_KB_AUTO_AT, settings.keyboxAutoUpdatedAt)
+        }
+    }
+
+    private inline fun <reified T : Enum<T>> enumPref(key: String, fallback: T): T {
+        val value = prefs.getString(key, null)
+        return enumValues<T>().firstOrNull { it.name == value } ?: fallback
     }
 
     private companion object {
+        const val KEY_APPEARANCE_STYLE = "appearance_style"
+        const val KEY_PALETTE_ALGORITHM = "palette_algorithm"
+        const val KEY_TOP_BAR_STYLE = "top_bar_style"
+        const val KEY_SERIF_TITLES = "serif_titles"
+        const val KEY_LEGACY_GLASS = "legacy_full_liquid_glass"
+        const val KEY_POWER_SAVER = "appearance_power_saver"
+        const val KEY_REDUCE_MOTION = "reduce_motion"
+        const val KEY_SCROLL_BLUR = "scroll_blur"
         const val KEY_DARK_MODE = "dark_mode"
         const val KEY_AMOLED = "amoled_dark"
         const val KEY_MONET = "monet"

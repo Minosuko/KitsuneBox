@@ -1,8 +1,10 @@
 package com.minosuko.kitsunebox.ui
 
+import android.os.Build
 import androidx.compose.runtime.Composable
 import com.minosuko.kitsunebox.AppState
 import com.minosuko.kitsunebox.AppViewModel
+import com.minosuko.kitsunebox.BuildConfig
 import ui.feice.mochi.list.MochiListButton
 import ui.feice.mochi.list.MochiListRow
 import ui.feice.mochi.list.MochiListStatusChip
@@ -21,12 +23,12 @@ fun EnvironmentScreen(
     val granted = root?.granted == true
 
     val glassColors = glassListColors()
-MochiLazyCompactTitleScaffold(
+    MochiLazyCompactTitleScaffold(
         title = tr("Environment"),
         subtitle = tr("Root permission and device info"),
         navigationIcon = navigationIcon,
     ) {
-        mochiListSection(colors = glassColors, 
+        mochiListSection(colors = glassColors,
             key = "root",
             header = tr("Root permission"),
             footer = if (granted) null else tr("Without authorization, /data/adb cannot be read and keybox.xml cannot be replaced."),
@@ -86,9 +88,30 @@ MochiLazyCompactTitleScaffold(
             row(key = "device") {
                 MochiListRow(
                     title = tr("Device"),
-                    subtitle = root?.deviceModel,
-                    value = root?.androidVersion ?: tr("Unknown"),
+                    subtitle = root?.deviceModel ?: "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
+                    value = root?.androidVersion ?: Build.VERSION.RELEASE,
                 )
+            }
+            row(key = "security-patch") {
+                MochiListRow(tr("Security patch"), value = Build.VERSION.SECURITY_PATCH.ifBlank { tr("Unknown") })
+            }
+            row(key = "build-id") {
+                MochiListRow(tr("Build ID"), subtitle = Build.ID)
+            }
+            row(key = "abis") {
+                MochiListRow(tr("Supported ABIs"), subtitle = Build.SUPPORTED_ABIS.joinToString(", "))
+            }
+            row(key = "kernel") {
+                MochiListRow(tr("Kernel"), subtitle = System.getProperty("os.version") ?: tr("Unknown"))
+            }
+        }
+
+        mochiListSection(colors = glassColors, key = "app", header = tr("KitsuneBox")) {
+            row(key = "version") {
+                MochiListRow(tr("App version"), value = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+            }
+            row(key = "package") {
+                MochiListRow(tr("Package name"), subtitle = BuildConfig.APPLICATION_ID)
             }
         }
     }

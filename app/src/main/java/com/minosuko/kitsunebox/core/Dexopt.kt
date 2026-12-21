@@ -3,6 +3,7 @@ package com.minosuko.kitsunebox.core
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import androidx.core.content.edit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -366,11 +367,11 @@ object DexoptPrefs {
             ?: DexoptThreads.SYSTEM
 
     fun save(context: Context, scope: DexoptScope, mode: DexoptMode, threads: DexoptThreads) {
-        prefs(context).edit()
-            .putString("scope", scope.name)
-            .putString("mode", mode.name)
-            .putInt("threads", threads.value)
-            .apply()
+        prefs(context).edit {
+            putString("scope", scope.name)
+                .putString("mode", mode.name)
+                .putInt("threads", threads.value)
+        }
     }
 
     private fun prefs(context: Context) = context.getSharedPreferences(NAME, Context.MODE_PRIVATE)

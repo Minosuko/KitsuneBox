@@ -1,7 +1,7 @@
 package com.minosuko.kitsunebox.ui
 
 import android.content.Intent
-import android.net.Uri
+import androidx.core.net.toUri
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -368,7 +368,7 @@ MochiLazyCompactTitleScaffold(
                     onClick = {
                         runCatching {
                             context.startActivity(
-                                Intent(Intent.ACTION_VIEW, Uri.parse(KEY_ATTESTATION_PROJECT))
+                                Intent(Intent.ACTION_VIEW, KEY_ATTESTATION_PROJECT.toUri())
                                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                             )
                         }.onFailure { showToast(tr("No app can open this link")) }

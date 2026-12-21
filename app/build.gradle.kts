@@ -22,8 +22,8 @@ android {
         applicationId = "com.minosuko.kitsunebox"
         minSdk = 29
         targetSdk = 36
-        versionCode = 18
-        versionName = "3.5.0"
+        versionCode = 19
+        versionName = "3.6.0"
     }
 
     signingConfigs {
@@ -72,6 +72,18 @@ android {
     packaging {
         resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}")
     }
+
+    lint {
+        // 依赖版本是刻意固定的：版本检查 lint 只会报告"有更新"，而且 backdrop 2.x / materialkolor 6.x
+        // 这类跨大版本升级会破坏 API；升级由人工逐个评估，不让 lint 联网检查（也保证构建可离线）。
+        disable += setOf("GradleDependency", "NewerVersionAvailable", "AndroidGradlePluginVersion")
+        // mochi 库的风格检查对应的是刻意保留的设计：行副标题用「·」拼接信息、操作按钮占满整行宽度、
+        // 首页/设置的信息卡片密度，都是当前 UI 的既定样式，不是问题。
+        disable += setOf("MochiDotJoinedText", "MochiFullWidthButton", "MochiTooManyCards")
+        // minSdk 29 起自适应图标（mipmap-anydpi）始终生效，mipmap-*dpi 里的 PNG 只是兜底，
+        // 不会被用作圆形图标，圆角形状检查不适用。
+        disable += setOf("IconLauncherShape")
+    }
 }
 
 kotlin {
@@ -100,9 +112,11 @@ implementation("androidx.core:core-splashscreen:1.0.1")
     implementation("com.materialkolor:material-color-utilities:4.1.1")
 
     // mochi-compose component library (iOS-style Compose theme + components)
-    implementation("io.github.feice11:mochi-compose:0.5.0")
-    implementation("io.github.feice11:mochi-icons:0.5.0")
-    implementation("io.github.feice11:mochi-ios:0.5.0")
+    val mochiVersion = "0.6.6"
+    implementation("io.github.feice11:mochi-compose:$mochiVersion")
+    implementation("io.github.feice11:mochi-icons:$mochiVersion")
+    implementation("io.github.feice11:mochi-ios:$mochiVersion")
+    implementation("io.github.feice11:mochi-nothing:$mochiVersion")
 
     // Network image loading for module thumbnails (magiskmodule.com /api/modules `thumbnail` field)
     implementation("io.coil-kt.coil3:coil-compose:3.2.0")

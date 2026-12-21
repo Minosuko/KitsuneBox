@@ -1,7 +1,7 @@
 package com.minosuko.kitsunebox
 
 import android.content.Intent
-import android.net.Uri
+import androidx.core.net.toUri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
@@ -116,6 +116,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import ui.feice.mochi.anim.mochiReduceMotion
 import ui.feice.mochi.effect.glass.mochiBackdropSource
 import ui.feice.mochi.effect.overscroll.ProvideMochiOverscroll
 import ui.feice.mochi.icons.MochiIconStyle
@@ -141,18 +142,20 @@ private val CardCloseEasing = CubicBezierEasing(0.42f, 0f, 0.28f, 1f)
 @Composable
 private fun subpageMotion(speed: Float = 1f): MochiNavSpec {
     val multiplier = speed.coerceIn(0.5f, 2f)
+    val reduceMotion = mochiReduceMotion()
+    fun duration(ms: Int) = if (reduceMotion) 0 else (ms / multiplier).roundToInt()
     return MochiNavDefaults.spec(
-        open = tween(durationMillis = (205f / multiplier).roundToInt(), easing = CardOpenEasing),
-        close = tween(durationMillis = (175f / multiplier).roundToInt(), easing = CardCloseEasing),
-        cancel = tween(durationMillis = (160f / multiplier).roundToInt()),
+        open = tween(durationMillis = duration(205), easing = CardOpenEasing),
+        close = tween(durationMillis = duration(175), easing = CardCloseEasing),
+        cancel = tween(durationMillis = duration(160)),
         underScale = 1f,
         backScale = 1f,
         scrim = Color.Transparent,
         backdrop = Color.Transparent,
-        push = tween(durationMillis = (195f / multiplier).roundToInt()),
+        push = tween(durationMillis = duration(195)),
         pushBackdrop = Color.Transparent,
-        openMove = tween(durationMillis = (205f / multiplier).roundToInt(), easing = CardOpenEasing),
-        closeMove = tween(durationMillis = (175f / multiplier).roundToInt(), easing = CardCloseEasing),
+        openMove = tween(durationMillis = duration(205), easing = CardOpenEasing),
+        closeMove = tween(durationMillis = duration(175), easing = CardCloseEasing),
     )
 }
 
@@ -245,7 +248,7 @@ fun KitsuneBoxApp(viewModel: AppViewModel) {
         val openBrowser: (String) -> Unit = { url ->
             runCatching {
                 context.startActivity(
-                    Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    Intent(Intent.ACTION_VIEW, url.toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 )
             }
         }
@@ -286,6 +289,7 @@ fun KitsuneBoxApp(viewModel: AppViewModel) {
             ),
         )
 
+        val reduceMotion = mochiReduceMotion()
         ProvideMochiOverscroll {
             Box(Modifier.fillMaxSize()) {
                 // The nav bar floats 14dp above the bottom edge; page content keeps clear
@@ -337,11 +341,16 @@ fun KitsuneBoxApp(viewModel: AppViewModel) {
                             AnimatedContent(
                                 targetState = selectedTab.intValue,
                                 transitionSpec = {
-                                    val direction = if (targetState > initialState) 1 else -1
-                                    ((slideInHorizontally(tween(165)) { direction * travel } +
-                                        fadeIn(tween(145))) togetherWith
-                                        (slideOutHorizontally(tween(100)) { -direction * travel / 2 } +
-                                            fadeOut(tween(100)))).using(null)
+                                    if (reduceMotion) {
+                                        androidx.compose.animation.EnterTransition.None togetherWith
+                                            androidx.compose.animation.ExitTransition.None
+                                    } else {
+                                        val direction = if (targetState > initialState) 1 else -1
+                                        ((slideInHorizontally(tween(165)) { direction * travel } +
+                                            fadeIn(tween(145))) togetherWith
+                                            (slideOutHorizontally(tween(100)) { -direction * travel / 2 } +
+                                                fadeOut(tween(100)))).using(null)
+                                    }
                                 },
                                 label = "tabs",
                                 modifier = Modifier.fillMaxSize(),
@@ -358,7 +367,7 @@ fun KitsuneBoxApp(viewModel: AppViewModel) {
                                         openBrowser,
                                         onOpenCatalogTab = { selectedTab.intValue = 1 },
                                         onWebUiOpenChanged = onWebUiOpenChanged,
-                                        mainPageSwipe = swipe,
+                                        modifier = swipe,
                                     )
                                 }
                             }
@@ -372,11 +381,11 @@ fun KitsuneBoxApp(viewModel: AppViewModel) {
                 AnimatedVisibility(
                     visible = !webUiOpen,
                     enter = slideInVertically(
-                        animationSpec = tween(durationMillis = NAV_BAR_SLIDE_MS),
+                        animationSpec = tween(durationMillis = if (reduceMotion) 0 else NAV_BAR_SLIDE_MS),
                         initialOffsetY = { fullHeight -> fullHeight },
                     ),
                     exit = slideOutVertically(
-                        animationSpec = tween(durationMillis = NAV_BAR_SLIDE_MS),
+                        animationSpec = tween(durationMillis = if (reduceMotion) 0 else NAV_BAR_SLIDE_MS),
                         targetOffsetY = { fullHeight -> fullHeight },
                     ),
                     modifier = Modifier.align(Alignment.BottomCenter),
@@ -461,23 +470,23 @@ private fun TabScreen(
     openBrowser: (String) -> Unit,
     onOpenCatalogTab: () -> Unit,
     onWebUiOpenChanged: (Boolean) -> Unit,
-    mainPageSwipe: Modifier,
+    modifier: Modifier,
 ) {
     when (tab) {
-        0 -> KeysTab(settings, state, viewModel, showToast, openBrowser, mainPageSwipe)
+        0 -> KeysTab(settings, state, viewModel, showToast, openBrowser, modifier)
         1 -> CatalogTab(
             settings, state, viewModel, showToast,
             onWebUiOpenChanged = onWebUiOpenChanged,
-            mainPageSwipe = mainPageSwipe,
+            modifier = modifier,
         )
         2 -> HomeTab(
             state, settings, viewModel, showToast,
             onOpenCatalogTab = onOpenCatalogTab,
-            mainPageSwipe = mainPageSwipe,
+            modifier = modifier,
         )
-        3 -> ManageModuleTab(settings, state, viewModel, showToast, mainPageSwipe, onWebUiOpenChanged)
+        3 -> ManageModuleTab(settings, state, viewModel, showToast, modifier, onWebUiOpenChanged)
         else -> SettingsTab(
-            settings, state, viewModel, settings.predictiveBack, showToast, mainPageSwipe,
+            settings, state, viewModel, settings.predictiveBack, showToast, modifier,
         )
     }
 }
@@ -583,12 +592,12 @@ private fun HomeTab(
     viewModel: AppViewModel,
     showToast: (String) -> Unit,
     onOpenCatalogTab: () -> Unit,
-    mainPageSwipe: Modifier,
+    modifier: Modifier,
 ) {
     val nav = rememberMochiNavigator(RouteHome)
     MochiNavHost(
         nav,
-        Modifier.fillMaxSize().then(if (nav.canPop) Modifier else mainPageSwipe),
+        Modifier.fillMaxSize().then(if (nav.canPop) Modifier else modifier),
         spec = subpageMotion(settings.openCardAnimSpeed),
         predictiveBack = settings.predictiveBack,
     ) { route ->
@@ -682,12 +691,12 @@ private fun CatalogTab(
     viewModel: AppViewModel,
     showToast: (String) -> Unit,
     onWebUiOpenChanged: (Boolean) -> Unit = {},
-    mainPageSwipe: Modifier,
+    modifier: Modifier,
 ) {
     val nav = rememberMochiNavigator(RouteModuleCatalog)
     MochiNavHost(
         nav,
-        Modifier.fillMaxSize().then(if (nav.canPop) Modifier else mainPageSwipe),
+        Modifier.fillMaxSize().then(if (nav.canPop) Modifier else modifier),
         spec = subpageMotion(settings.openCardAnimSpeed),
         predictiveBack = settings.predictiveBack,
     ) { route ->
@@ -816,12 +825,12 @@ private fun KeysTab(
     viewModel: AppViewModel,
     showToast: (String) -> Unit,
     openBrowser: (String) -> Unit,
-    mainPageSwipe: Modifier,
+    modifier: Modifier,
 ) {
     val nav = rememberMochiNavigator(RouteKeys)
     MochiNavHost(
         nav,
-        Modifier.fillMaxSize().then(if (nav.canPop) Modifier else mainPageSwipe),
+        Modifier.fillMaxSize().then(if (nav.canPop) Modifier else modifier),
         spec = subpageMotion(settings.openCardAnimSpeed),
         predictiveBack = settings.predictiveBack,
     ) { route ->
@@ -835,6 +844,7 @@ private fun KeysTab(
                 showToast = showToast,
                 openBrowser = openBrowser,
                 showGreenBadge = settings.showGreenBadge,
+                scrollBlur = settings.scrollBlur,
                 onOpenPreview = { nav.push(RoutePreview) },
             )
             RoutePreview -> InstallPreviewScreen(
@@ -852,6 +862,7 @@ private fun KeysTab(
                 showToast = showToast,
                 openBrowser = openBrowser,
                 showGreenBadge = settings.showGreenBadge,
+                scrollBlur = settings.scrollBlur,
                 onOpenPreview = { nav.push(RoutePreview) },
             )
         }
@@ -865,13 +876,13 @@ private fun ManageModuleTab(
     state: AppState,
     viewModel: AppViewModel,
     showToast: (String) -> Unit,
-    mainPageSwipe: Modifier,
+    modifier: Modifier,
     onWebUiOpenChanged: (Boolean) -> Unit = {},
 ) {
     val nav = rememberMochiNavigator(RouteManageModule)
     MochiNavHost(
         nav,
-        Modifier.fillMaxSize().then(if (nav.canPop) Modifier else mainPageSwipe),
+        Modifier.fillMaxSize().then(if (nav.canPop) Modifier else modifier),
         spec = subpageMotion(settings.openCardAnimSpeed),
         predictiveBack = settings.predictiveBack,
     ) { route ->
@@ -975,12 +986,12 @@ private fun SettingsTab(
     viewModel: AppViewModel,
     predictiveBack: Boolean,
     showToast: (String) -> Unit,
-    mainPageSwipe: Modifier,
+    modifier: Modifier,
 ) {
     val nav = rememberMochiNavigator(RouteSettings)
     MochiNavHost(
         nav,
-        Modifier.fillMaxSize().then(if (nav.canPop) Modifier else mainPageSwipe),
+        Modifier.fillMaxSize().then(if (nav.canPop) Modifier else modifier),
         spec = subpageMotion(settings.openCardAnimSpeed),
         predictiveBack = predictiveBack,
     ) { route ->
