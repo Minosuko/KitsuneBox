@@ -82,6 +82,7 @@ private const val SourceModule = "home/module"
 private const val SourceCurrentKeybox = "home/current-keybox"
 private const val SourceDiagnostics = "home/diagnostics"
 private const val SourceAttestation = "home/attestation"
+private const val SourceRkp = "home/rkp"
 private const val SourceModuleUpdates = "home/module-updates"
 private const val SourceDexopt = "home/dexopt"
 private const val SourcePif = "home/pif"
@@ -102,6 +103,7 @@ fun HomeScreen(
     onOpenCurrentKeybox: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     onOpenAttestation: () -> Unit,
+    onOpenRkp: () -> Unit,
     onOpenModuleUpdates: () -> Unit,
     onOpenDexopt: () -> Unit,
     onOpenPif: () -> Unit,
@@ -258,6 +260,20 @@ fun HomeScreen(
                     else -> scheme.onSurfaceVariant
                 },
                 onClick = onOpenPif,
+            )
+        }
+
+        // Experimental device RKP keybox self-signing.
+        item(key = "rkp-card") {
+            HomeGridCard(
+                modifier = Modifier.fillMaxWidth(),
+                title = tr("Keybox self-sign (experimental)"),
+                summary = tr("Generate keybox with device RKP"),
+                icon = "file-key",
+                iconContainer = scheme.primaryContainer,
+                iconContent = scheme.onPrimaryContainer,
+                sourceKey = SourceRkp,
+                onClick = onOpenRkp,
             )
         }
 
@@ -564,9 +580,11 @@ private fun HomeKeyboxModuleCard(
         load?.tsResidualConfig == true -> tr("Tricky Store · config only")
         else -> tsName
     }
+    val moduleUnknown = load?.headline == tr("Status unknown")
     val modulePill = when {
         state.moduleLoadChecking -> tr("Checking")
         load == null -> tr("Not checked")
+        moduleUnknown -> tr("Status unknown")
         load.conflict -> tr("Running conflict")
         load.tsRunning || load.omkRunning -> tr("Running")
         !load.tsInstalled && !load.omkInstalled -> tr("Not installed")
@@ -574,7 +592,7 @@ private fun HomeKeyboxModuleCard(
         else -> tr("Not running")
     }
     val moduleRunning = load?.tsRunning == true || load?.omkRunning == true
-    val moduleError = !state.moduleLoadChecking && load != null &&
+    val moduleError = !state.moduleLoadChecking && load != null && !moduleUnknown &&
         (load.conflict || (!load.tsInstalled && !load.omkInstalled) ||
             !(load.tsEnabled || (load.omkInstalled && load.omkEnabled)))
     val modulePillContainer = when {

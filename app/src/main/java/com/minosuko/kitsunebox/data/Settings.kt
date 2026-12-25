@@ -64,12 +64,8 @@ data class AppSettings(
     val keyboxPrimarySource: String = "rkp",
     /** Fallback source id; used when the primary yields nothing usable. */
     val keyboxFallbackSource: String = "evoker",
-    /** RKP CDI_Leaf seed as pasted (base64 or hex); empty = not set. Kept on this device. */
-    val rkpSeed: String = "",
-    /** RKP provisioning token; empty = not set. Kept on this device. */
-    val rkpToken: String = "",
-    /** Imported signing keybox (app-private copy); null = none imported yet. */
-    val rkpSigningKeyboxPath: String? = null,
+    /** Whether a successful device RKP self-sign automatically overwrites the current target. */
+    val rkpAutoOverwrite: Boolean = false,
     /** Epoch ms of the last keybox auto-update attempt; drives the 24h TTL. */
     val keyboxAutoUpdatedAt: Long = 0L,
     /** Absolute path of the user-picked background image; null uses the bundled stock image. */
@@ -170,11 +166,18 @@ class SettingsStore(context: Context) {
         keyboxAutoUpdate = prefs.getBoolean(KEY_KB_AUTO_UPDATE, false),
         keyboxPrimarySource = prefs.getString(KEY_KB_PRIMARY, "rkp")?.ifBlank { "rkp" } ?: "rkp",
         keyboxFallbackSource = prefs.getString(KEY_KB_FALLBACK, "evoker")?.ifBlank { "evoker" } ?: "evoker",
-        rkpSeed = prefs.getString(KEY_RKP_SEED, "") ?: "",
-        rkpToken = prefs.getString(KEY_RKP_TOKEN, "") ?: "",
-        rkpSigningKeyboxPath = prefs.getString(KEY_RKP_SIGNING, null)?.takeIf { it.isNotBlank() },
+        rkpAutoOverwrite = prefs.getBoolean(KEY_RKP_AUTO_OVERWRITE, false),
         keyboxAutoUpdatedAt = prefs.getLong(KEY_KB_AUTO_AT, 0L),
-    )
+    ).also {
+        // The old seed/token/signing-keybox RKP workbench is gone; drop its stored secrets.
+        if (prefs.contains(KEY_RKP_SEED) || prefs.contains(KEY_RKP_TOKEN) || prefs.contains(KEY_RKP_SIGNING)) {
+            prefs.edit {
+                remove(KEY_RKP_SEED)
+                remove(KEY_RKP_TOKEN)
+                remove(KEY_RKP_SIGNING)
+            }
+        }
+    }
 
     fun save(settings: AppSettings) {
         prefs.edit {
@@ -218,9 +221,7 @@ class SettingsStore(context: Context) {
             putBoolean(KEY_KB_AUTO_UPDATE, settings.keyboxAutoUpdate)
             putString(KEY_KB_PRIMARY, settings.keyboxPrimarySource)
             putString(KEY_KB_FALLBACK, settings.keyboxFallbackSource)
-            putString(KEY_RKP_SEED, settings.rkpSeed)
-            putString(KEY_RKP_TOKEN, settings.rkpToken)
-            putString(KEY_RKP_SIGNING, settings.rkpSigningKeyboxPath)
+            putBoolean(KEY_RKP_AUTO_OVERWRITE, settings.rkpAutoOverwrite)
             putLong(KEY_KB_AUTO_AT, settings.keyboxAutoUpdatedAt)
         }
     }
@@ -271,6 +272,8 @@ class SettingsStore(context: Context) {
         const val KEY_KB_AUTO_UPDATE = "keybox_auto_update"
         const val KEY_KB_PRIMARY = "keybox_primary_source"
         const val KEY_KB_FALLBACK = "keybox_fallback_source"
+        const val KEY_RKP_AUTO_OVERWRITE = "rkp_auto_overwrite"
+        // Legacy seed/token/signing-keybox keys: only referenced to purge old stored values.
         const val KEY_RKP_SEED = "rkp_seed"
         const val KEY_RKP_TOKEN = "rkp_token"
         const val KEY_RKP_SIGNING = "rkp_signing_keybox_path"

@@ -201,6 +201,15 @@ fun AboutScreen(
                     onClick = { open("https://github.com/feice11/mochi-compose") },
                 )
             }
+            row(key = "duck-toolbox") {
+                MochiListRow(
+                    title = "Duck ToolBox",
+                    subtitle = tr("Device RKP signing component (MIT)"),
+                    leading = { MochiLucideIcon("file-key") },
+                    chevron = true,
+                    onClick = { open("https://github.com/eltavine/Duck-ToolBox") },
+                )
+            }
         }
 
         item(key = "bottom-space") {

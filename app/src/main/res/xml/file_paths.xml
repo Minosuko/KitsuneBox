@@ -4,4 +4,6 @@
     <files-path name="module-updates" path="module-updates/" />
     <!-- 模块下载（管理器 apk / 模块 zip）放在 files/module-downloads，供「打开」临时授权 -->
     <files-path name="module-downloads" path="module-downloads/" />
+    <!-- RKP / keybox 分享导出放在 files/keybox-exports，通过 FileProvider 临时授权 -->
+    <files-path name="keybox-exports" path="keybox-exports/" />
 </paths>

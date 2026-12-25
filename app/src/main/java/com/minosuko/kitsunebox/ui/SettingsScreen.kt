@@ -113,8 +113,8 @@ fun SettingsScreen(
             }
             row(key = "rkp") {
                 MochiListRow(
-                    title = tr("RKP"),
-                    leading = { MochiLucideIcon("cpu") },
+                    title = tr("Keybox self-sign (experimental)"),
+                    leading = { MochiLucideIcon("file-key") },
                     chevron = true,
                     onClick = onOpenRkp,
                 )

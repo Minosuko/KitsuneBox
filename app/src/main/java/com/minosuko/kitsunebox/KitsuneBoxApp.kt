@@ -201,6 +201,7 @@ private const val SourceModule = "home/module"
 private const val SourceCurrentKeybox = "home/current-keybox"
 private const val SourceDiagnostics = "home/diagnostics"
 private const val SourceAttestation = "home/attestation"
+private const val SourceRkp = "home/rkp"
 private const val SourceModuleUpdates = "home/module-updates"
 private const val SourceDexopt = "home/dexopt"
 private const val SourcePif = "home/pif"
@@ -613,6 +614,7 @@ private fun HomeTab(
                 onOpenCurrentKeybox = { nav.push(RouteModule, from = SourceCurrentKeybox) },
                 onOpenDiagnostics = { nav.push(RouteDiagnostics, from = SourceDiagnostics) },
                 onOpenAttestation = { nav.push(RouteAttestation, from = SourceAttestation) },
+                onOpenRkp = { nav.push(RouteRkp, from = SourceRkp) },
                 // The Module Updates screen is hosted in this tab: the Home card pushes it here, so
                 // back returns straight to Home instead of switching to the Modules Repo tab.
                 onOpenModuleUpdates = { nav.push(RouteModuleUpdates, from = SourceModuleUpdates) },
@@ -1013,7 +1015,7 @@ private fun SettingsTab(
             RouteTarget -> TargetScreen(state, viewModel, back, showToast)
             RouteLanguage -> LanguageScreen(viewModel, back)
             RouteAbout -> AboutScreen(state, viewModel, back)
-            RouteRkp -> RkpScreen(settings, viewModel, back)
+            RouteRkp -> RkpScreen(state, viewModel, back, showToast)
             RouteKeyboxUpdate -> KeyboxUpdateScreen(settings, state, viewModel, back)
         }
         }
@@ -1040,7 +1042,7 @@ private fun titleFor(route: String): String = when (route) {
     RouteLanguage -> tr("Language")
     RouteTheme -> tr("Theme")
     RouteCleanup -> tr("Cleanup")
-    RouteRkp -> tr("RKP")
+    RouteRkp -> tr("Keybox self-sign (experimental)")
     RouteKeyboxUpdate -> tr("Keybox update")
     RoutePifFingerprint -> tr("Fingerprint")
     RouteBuiltInRepo -> tr("Built-in repo")

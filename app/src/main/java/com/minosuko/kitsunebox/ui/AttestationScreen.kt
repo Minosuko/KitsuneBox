@@ -325,8 +325,9 @@ MochiLazyCompactTitleScaffold(
                         }
                     }
                     if (state.revocationBlocked && !state.revocationUpdating) {
-                        // The check was refused because the list is missing or stale; say so and
-                        // point at the fetch action instead of showing a possibly wrong verdict.
+                        // The check was refused because no revocation list is available at all
+                        // (cache and bundled snapshot both missing); point at the fetch action
+                        // instead of showing a possibly wrong verdict.
                         row(key = "revocation-blocked") {
                             MochiListRow(
                                 title = tr("Check not run: revocation list unavailable"),

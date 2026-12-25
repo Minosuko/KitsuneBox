@@ -1,5 +1,11 @@
 package com.minosuko.kitsunebox.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -69,6 +75,39 @@ import ui.feice.mochi.effect.glass.MochiGlassSurface
 
 private val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
 private val dateTimeFormat = SimpleDateFormat("MM-dd HH:mm", Locale.US)
+private val fileStampFormat = SimpleDateFormat("yyyyMMddHHmmss", Locale.US)
+
+/** Compact timestamp used in exported file names (second precision). */
+fun fileStampSeconds(): String =
+    synchronized(fileStampFormat) { fileStampFormat.format(Date()) }
+
+/** Copies plain text to the system clipboard; returns false when the system rejects it. */
+fun copyPlainText(context: Context, text: String): Boolean = runCatching {
+    val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    manager.setPrimaryClip(ClipData.newPlainText("KitsuneBox", text))
+    true
+}.getOrDefault(false)
+
+/**
+ * Writes XML bytes into the app-private export directory, then hands the file to the system share
+ * sheet through FileProvider. The caller must pass a safe file name; the directory is registered
+ * in res/xml/file_paths.xml.
+ */
+fun shareXmlFile(context: Context, bytes: ByteArray, fileName: String, chooserTitle: String): Boolean = runCatching {
+    val dir = File(context.filesDir, "keybox-exports").apply { mkdirs() }
+    val file = File(dir, fileName)
+    file.writeBytes(bytes)
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/xml"
+        putExtra(Intent.EXTRA_STREAM, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    context.startActivity(
+        Intent.createChooser(intent, chooserTitle).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+    )
+    true
+}.getOrDefault(false)
 
 fun formatDate(epochMillis: Long?): String {
     if (epochMillis == null || epochMillis <= 0) return tr("Unknown")

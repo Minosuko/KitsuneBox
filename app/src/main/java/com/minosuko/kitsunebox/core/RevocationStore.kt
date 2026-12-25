@@ -16,17 +16,20 @@ import com.minosuko.kitsunebox.i18n.tr
 /**
  * Local cache of Google's official revocation list (`https://android.googleapis.com/attestation/status`).
  *
- * Policy (determined by requirements):
+ * Policy:
  * - Cache first: if a cache exists it is used immediately for the check, so detection is not slowed by networking;
+ * - On a fresh install / cleared data with no cache, use the Google snapshot bundled in the APK;
+ *   the first check does not have to wait for networking, and the bundled snapshot also prompts for
+ *   an update once it is older than 24 hours;
  * - After 24 hours it is treated as stale; the page prompts to "fetch the latest revocation list", but does not block viewing the conclusion;
- * - Only when there is no cache at all (first install / cleared data) is it fetched once online during detection;
  * - The user can manually "fetch the latest revocation list" from settings or the attestation page; on failure the existing cache is kept;
- * - No factory snapshot is bundled anymore; data comes only from the online result and the local cache.
+ * - Refresh the bundled snapshot with `tools/revocation/update_bundled.py` before cutting a release.
  */
 object RevocationStore {
 
     private const val STATUS_URL = "https://android.googleapis.com/attestation/status"
     private const val CACHE_FILE = "revocation-status.json"
+    private const val BUNDLED_ASSET = "revocation-status.json"
     private const val CONNECT_TIMEOUT_MS = 8_000
     private const val READ_TIMEOUT_MS = 12_000
 
@@ -56,10 +59,21 @@ object RevocationStore {
         File(context.filesDir, CACHE_FILE)
 
     @Synchronized
-    fun load(context: Context): Snapshot? = runCatching {
+    fun load(context: Context): Snapshot? = loadCache(context) ?: loadBundled(context)
+
+    private fun loadCache(context: Context): Snapshot? = runCatching {
         val file = cacheFile(context)
         if (!file.isFile) return null
-        val root = JSONObject(file.readText())
+        parseStored(file.readText())
+    }.getOrNull()
+
+    private fun loadBundled(context: Context): Snapshot? = runCatching {
+        context.assets.open(BUNDLED_ASSET).bufferedReader(Charsets.UTF_8).use { parseStored(it.readText()) }
+    }.getOrNull()
+
+    /** Parses the format shared by the local cache and bundled snapshot: `entries` values are reason strings. */
+    private fun parseStored(text: String): Snapshot? {
+        val root = JSONObject(text)
         val fetchedAt = root.optLong("fetchedAt", 0L)
         val entries = root.optJSONObject("entries") ?: return null
         val map = buildMap {
@@ -68,8 +82,8 @@ object RevocationStore {
                 put(serial.lowercase(Locale.US), reason)
             }
         }
-        if (map.isEmpty()) null else Snapshot(fetchedAt, map)
-    }.getOrNull()
+        return if (map.isEmpty()) null else Snapshot(fetchedAt, map)
+    }
 
     /** Deletes the cached list; the next attestation check fetches it again when there is no cache. */
     @Synchronized

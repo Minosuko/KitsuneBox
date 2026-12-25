@@ -22,8 +22,8 @@ android {
         applicationId = "com.minosuko.kitsunebox"
         minSdk = 29
         targetSdk = 36
-        versionCode = 19
-        versionName = "3.6.0"
+        versionCode = 20
+        versionName = "3.7.0"
     }
 
     signingConfigs {
@@ -92,6 +92,14 @@ kotlin {
     }
 }
 
+// Windows + paths containing non-ASCII characters: the test worker otherwise uses the system
+// encoding (GBK) to parse the classpath, corrupting directory names and throwing
+// ClassNotFoundException; force UTF-8 for the worker.
+tasks.withType<Test>().configureEach {
+    jvmArgs("-Dfile.encoding=UTF-8")
+    systemProperty("file.encoding", "UTF-8")
+}
+
 dependencies {
     val composeVersion = "1.10.6"
     implementation("androidx.compose.ui:ui:$composeVersion")
@@ -124,4 +132,7 @@ implementation("androidx.core:core-splashscreen:1.0.1")
 
     // WebViewAssetLoader: serves a rooted module's webroot as its WebUI (APatch / KernelSU style)
     implementation("androidx.webkit:webkit:1.12.1")
+
+    // Pure-JVM unit tests (app/src/test, JUnit 4). Run: ./gradlew :app:testDebugUnitTest
+    testImplementation("junit:junit:4.13.2")
 }

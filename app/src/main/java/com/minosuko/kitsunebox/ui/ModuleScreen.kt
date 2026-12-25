@@ -19,6 +19,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.minosuko.kitsunebox.AppState
 import com.minosuko.kitsunebox.AppViewModel
+import com.minosuko.kitsunebox.core.splitModuleVersion
 import com.minosuko.kitsunebox.i18n.tr
 import ui.feice.mochi.basic.MochiActivityIndicator
 import ui.feice.mochi.basic.MochiButton
@@ -54,9 +55,12 @@ fun ModuleScreen(
         showToast(label)
     }
 
-    LaunchedEffect(Unit) {
-        // Refresh the runtime state when the page opens without a cached result.
-        if (state.moduleLoad == null && !state.moduleLoadChecking) viewModel.checkModuleLoad()
+    LaunchedEffect(state.rootChecking) {
+        // Refresh the runtime state when the page opens without a cached result; wait for the
+        // Root check first so a still-null root is not misread as "not granted".
+        if (!state.rootChecking && state.moduleLoad == null && !state.moduleLoadChecking) {
+            viewModel.checkModuleLoad()
+        }
     }
 
     val module = state.scan?.module
@@ -96,6 +100,7 @@ fun ModuleScreen(
                 val scheme = MochiTheme.colorScheme
                 val checking = state.moduleLoadChecking && load == null
                 val running = load?.tsRunning == true || load?.omkRunning == true
+                val unknown = load?.headline == tr("Status unknown")
                 MochiListRow(
                     title = tr("Module status"),
                     subtitle = when {
@@ -106,6 +111,7 @@ fun ModuleScreen(
                     value = when {
                         checking -> tr("Checking")
                         load == null -> "—"
+                        unknown -> tr("Status unknown")
                         load.tsRunning && load.omkRunning -> "$tsName + OMK"
                         load.tsRunning -> tsName
                         load.omkRunning -> "Oh My Keymint"
@@ -157,52 +163,61 @@ fun ModuleScreen(
                     )
                 }
             }
-            row(key = "ts") {
-                val installed = load?.tsInstalled ?: (module?.installed == true)
-                val enabled = load?.tsEnabled ?: true
-                val running = load?.tsRunning ?: false
-                val version = load?.tsVersion ?: module?.version
-                MochiListRow(
-                    title = tsName,
-                    subtitle = when {
-                        !installed -> if (load?.tsResidualConfig == true) {
-                            tr("Not installed; leftover config directory exists")
-                        } else {
-                            tr("Module not installed")
-                        }
-                        !enabled -> tr("Disabled by disable / remove flag")
-                        else -> versionLabel(version) ?: module?.moduleName ?: tr("Installed")
-                    },
-                    value = when {
-                        running -> tr("Running")
-                        !installed -> tr("Not installed")
-                        !enabled -> tr("Disabled")
-                        else -> tr("Not running")
-                    },
-                    destructive = running && load.conflict == true,
-                )
-            }
-            if (omkInstalled || load != null) {
-                row(key = "omk") {
-                    val enabled = load?.omkEnabled ?: true
-                    val running = load?.omkRunning ?: (state.scan?.omkRunning == true)
-                    val version = load?.omkVersion ?: omk?.version
+            // When the status is unknown (root not granted / read failed), do not guess the
+            // per-module list; it would show a misleading "not installed".
+            val unknown = load?.headline == tr("Status unknown")
+            if (!unknown) {
+                row(key = "ts") {
+                    val installed = load?.tsInstalled ?: (module?.installed == true)
+                    val enabled = load?.tsEnabled ?: true
+                    val running = load?.tsRunning ?: false
+                    val version = load?.tsVersion ?: module?.version
+                    val (shortVersion, build) = splitModuleVersion(version)
                     MochiListRow(
-                        title = "Oh My Keymint",
+                        title = tsName,
                         subtitle = when {
-                            !omkInstalled -> tr("Module not installed")
+                            !installed -> if (load?.tsResidualConfig == true) {
+                                tr("Not installed; leftover config directory exists")
+                            } else {
+                                tr("Module not installed")
+                            }
                             !enabled -> tr("Disabled by disable / remove flag")
-                            running -> tr("Daemon running; its keybox takes precedence")
-                            else -> tr("Installed, daemon not running")
+                            else -> listOfNotNull(shortVersion, build).joinToString(" · ")
+                                .ifBlank { module?.moduleName ?: tr("Installed") }
                         },
                         value = when {
                             running -> tr("Running")
-                            !omkInstalled -> tr("Not installed")
+                            !installed -> tr("Not installed")
                             !enabled -> tr("Disabled")
                             else -> tr("Not running")
                         },
-                        destructive = running && load?.conflict == true,
+                        destructive = running && load.conflict == true,
                     )
+                }
+                if (omkInstalled || load != null) {
+                    row(key = "omk") {
+                        val enabled = load?.omkEnabled ?: true
+                        val running = load?.omkRunning ?: (state.scan?.omkRunning == true)
+                        val version = load?.omkVersion ?: omk?.version
+                        val (shortVersion, build) = splitModuleVersion(version)
+                        MochiListRow(
+                            title = "Oh My Keymint",
+                            subtitle = when {
+                                !omkInstalled -> tr("Module not installed")
+                                !enabled -> tr("Disabled by disable / remove flag")
+                                running -> tr("Daemon running; its keybox takes precedence")
+                                else -> listOfNotNull(shortVersion, build).joinToString(" · ")
+                                    .ifBlank { tr("Installed, daemon not running") }
+                            },
+                            value = when {
+                                running -> tr("Running")
+                                !omkInstalled -> tr("Not installed")
+                                !enabled -> tr("Disabled")
+                                else -> tr("Not running")
+                            },
+                            destructive = running && load?.conflict == true,
+                        )
+                    }
                 }
             }
             row(key = "rescan") {
@@ -212,7 +227,7 @@ fun ModuleScreen(
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    val busy = state.scanning || state.moduleLoadChecking
+                    val busy = state.scanning || state.moduleLoadChecking || state.rootChecking
                     MochiButton(
                         onClick = { viewModel.rescan() },
                         style = MochiButtonStyle.Tonal,

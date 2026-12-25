@@ -42,6 +42,11 @@ import com.minosuko.kitsunebox.core.ModuleUpdateItem
 import com.minosuko.kitsunebox.core.RevocationStore
 import com.minosuko.kitsunebox.core.RkpBrand
 import com.minosuko.kitsunebox.core.RkpBrandCatalog
+import com.minosuko.kitsunebox.core.RkpProtocol
+import com.minosuko.kitsunebox.core.RkpRunResult
+import com.minosuko.kitsunebox.core.RkpSelfSign
+import com.minosuko.kitsunebox.core.RkpUi
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -317,8 +322,9 @@ data class AppState(
     val revocationCount: Int = 0,
     val revocationUpdating: Boolean = false,
     /**
-     * True when the cached revocation list is missing or older than 24 hours: the check is
-     * refused (a stale list could pass a revoked keybox) until the user fetches a fresh one.
+     * True when no revocation list is available at all (cache and bundled snapshot both missing)
+     * and the automatic fetch failed: the check is refused until the user fetches a fresh one.
+     * A stale list is still used and flagged as expired in the result instead of blocking.
      */
     val revocationBlocked: Boolean = false,
     val moduleUpdates: ModuleUpdateUi = ModuleUpdateUi(),
@@ -328,6 +334,8 @@ data class AppState(
     /** The built-in repo (project's own modules/index.json), kept separate from the merged catalog. */
     val builtIn: BuiltInUi = BuiltInUi(),
     val dexopt: DexoptUi = DexoptUi(),
+    /** Device RKP keybox self-signing (experimental). */
+    val rkp: RkpUi = RkpUi(),
     /** In-app self-update (checked against this project's GitHub releases). */
     val appUpdate: AppUpdateUi = AppUpdateUi(),
     val developer: DeveloperSettings = DeveloperSettings(),
@@ -363,6 +371,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         AppState(
             showArchived = _settings.value.showArchivedByDefault,
             pif = PifUi(google = PifGoogleUi(customSelected = _settings.value.pifCustomSelected)),
+            rkp = RkpUi(autoOverwrite = _settings.value.rkpAutoOverwrite),
         ),
     )
     val state: StateFlow<AppState> = _state.asStateFlow()
@@ -467,8 +476,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun rescan() {
         // Single-flight: a scan already running (or the module-load check it triggers) makes an
         // extra pull-to-refresh a no-op instead of stacking parallel su sessions.
-        if (_state.value.scanning || _state.value.moduleLoadChecking) return
-        viewModelScope.launch { scanModule(_state.value.root?.granted == true) }
+        if (_state.value.scanning || _state.value.moduleLoadChecking || _state.value.rootChecking) return
+        if (_state.value.root?.granted != true) {
+            // Root may not have been granted yet / the earlier grant timed out: re-check Root
+            // instead of querying modules with a stale "not granted" state.
+            _state.update { it.copy(rootChecking = true) }
+            viewModelScope.launch { refreshAll() }
+        } else {
+            viewModelScope.launch { scanModule(true) }
+        }
     }
 
     /** Reads the system Developer options / USB debugging flags through root. */
@@ -1455,67 +1471,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         runKeyboxAutoUpdate(manual = false)
     }
 
-    /** Imports a signing keybox for the RKP flow: copied into app storage and validated. */
-    fun importRkpSigningKeybox(uri: Uri) {
-        viewModelScope.launch {
-            try {
-                val bytes = withContext(Dispatchers.IO) {
-                    getApplication<Application>().contentResolver.openInputStream(uri)?.use { stream ->
-                        val buffer = java.io.ByteArrayOutputStream()
-                        val chunk = ByteArray(16 * 1024)
-                        while (true) {
-                            val read = stream.read(chunk)
-                            if (read < 0) break
-                            buffer.write(chunk, 0, read)
-                        }
-                        buffer.toByteArray()
-                    } ?: error(tr("Cannot read the selected file"))
-                }
-                val meta = withContext(Dispatchers.IO) { KeyboxParser.parse(bytes) }
-                if (!meta.valid) {
-                    _state.update { it.copy(message = tr("Invalid keybox file: {0}", meta.error ?: "")) }
-                    return@launch
-                }
-                val dir = java.io.File(getApplication<Application>().filesDir, "rkp")
-                val file = withContext(Dispatchers.IO) {
-                    dir.mkdirs()
-                    java.io.File(dir, "signing_keybox.xml").apply { writeBytes(bytes) }
-                }
-                updateSettings { it.copy(rkpSigningKeyboxPath = file.absolutePath) }
-                _state.update {
-                    it.copy(message = tr("Signing keybox imported: {0}", meta.expiryText()))
-                }
-            } catch (t: Throwable) {
-                _state.update { it.copy(message = tr("Import failed: {0}: {1}", t.javaClass.simpleName, t.message)) }
-            }
-        }
-    }
-
-    /** Installs the imported signing keybox to the module target (backup-first, like a normal write). */
-    fun writeSigningKeyboxToTarget() {
-        val path = _settings.value.rkpSigningKeyboxPath
-            ?: run { _state.update { it.copy(message = tr("Import a signing keybox first")) } ; return }
-        val target = _state.value.targetPath
-        if (target.isNullOrBlank()) {
-            _state.update { it.copy(message = tr("No target selected; choose a keybox target first")) }
-            return
-        }
-        viewModelScope.launch {
-            try {
-                val bytes = withContext(Dispatchers.IO) { java.io.File(path).readBytes() }
-                val result = KeyboxInstaller.install(target, bytes) { }
-                _state.update {
-                    it.copy(
-                        message = if (result.success) tr("Keybox written to {0}", target) else result.title,
-                    )
-                }
-                if (result.success) loadCurrentKeybox(target)
-            } catch (t: Throwable) {
-                _state.update { it.copy(message = tr("Keybox update failed: {0}", t.message ?: t.javaClass.simpleName)) }
-            }
-        }
-    }
-
     // ---------------------------------------------------------------- Install preview (stage A)
 
     /** Download + parse + validate; read-only, produces no device writes. */
@@ -1695,6 +1650,67 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** `keybox<yyyyMMddHHmm>.xml` stamp for exports into the public Downloads directory. */
     private val exportStamp = java.text.SimpleDateFormat("yyyyMMddHHmm", java.util.Locale.US)
 
+    /** Writes XML into the public Download directory; [nameFor] resolves collisions on the IO thread. */
+    private fun writeXmlToDownloads(
+        bytes: ByteArray,
+        nameFor: (android.content.ContentResolver) -> String,
+    ): Result<String> = runCatching {
+        val resolver = getApplication<Application>().contentResolver
+        val fileName = nameFor(resolver)
+        val values = android.content.ContentValues().apply {
+            put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+            put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "text/xml")
+            put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS)
+            // Pending until fully written, so a crash cannot leave a half file behind.
+            put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: error(tr("Cannot create a file in the Download directory"))
+        try {
+            resolver.openOutputStream(uri)?.use { it.write(bytes) }
+                ?: error(tr("Cannot write the file"))
+            resolver.update(
+                uri,
+                android.content.ContentValues().apply { put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0) },
+                null,
+                null,
+            )
+        } catch (t: Throwable) {
+            // Delete the pending entry so no orphan file is left in Downloads.
+            runCatching { resolver.delete(uri, null, null) }
+            throw t
+        }
+        fileName
+    }
+
+    /** File names already present in the public Download directory (empty set when the query fails). */
+    private fun downloadNames(resolver: android.content.ContentResolver): Set<String> {
+        val existing = mutableSetOf<String>()
+        runCatching {
+            resolver.query(
+                android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                arrayOf(android.provider.MediaStore.MediaColumns.DISPLAY_NAME),
+                "${android.provider.MediaStore.MediaColumns.RELATIVE_PATH} = ?",
+                arrayOf("${android.os.Environment.DIRECTORY_DOWNLOADS}/"),
+                null,
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    cursor.getString(0)?.let { existing += it }
+                }
+            }
+        }
+        return existing
+    }
+
+    /** Returns `base.xml`, or `base-2.xml` / `base-3.xml` ... when the name already exists in Download. */
+    private fun uniqueDownloadName(resolver: android.content.ContentResolver, base: String): String {
+        val existing = downloadNames(resolver)
+        if ("$base.xml" !in existing) return "$base.xml"
+        var index = 2
+        while ("$base-$index.xml" in existing) index++
+        return "$base-$index.xml"
+    }
+
     /**
      * Saves the pending keybox into the public `Download` directory as `keybox<stamp>.xml`.
      *
@@ -1708,36 +1724,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch {
-            val app = getApplication<Application>()
-            val fileName = "keybox" + synchronized(exportStamp) { exportStamp.format(java.util.Date()) } + ".xml"
+            val stamp = synchronized(exportStamp) { exportStamp.format(java.util.Date()) }
             val outcome = withContext(Dispatchers.IO) {
-                runCatching {
-                    val resolver = app.contentResolver
-                    val values = android.content.ContentValues().apply {
-                        put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-                        put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "text/xml")
-                        put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS)
-                        // Pending until fully written, so a crash cannot leave a half file behind.
-                        put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
-                    }
-                    val uri = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                        ?: error("Cannot create an entry in the Download directory")
-                    try {
-                        resolver.openOutputStream(uri)?.use { it.write(bytes) }
-                            ?: error("Cannot open the output stream")
-                        resolver.update(
-                            uri,
-                            android.content.ContentValues().apply { put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0) },
-                            null,
-                            null,
-                        )
-                    } catch (t: Throwable) {
-                        // Delete the pending entry so no orphan file is left in Downloads.
-                        runCatching { resolver.delete(uri, null, null) }
-                        throw t
-                    }
-                    fileName
-                }
+                writeXmlToDownloads(bytes) { resolver -> uniqueDownloadName(resolver, "keybox$stamp") }
             }
             outcome.onSuccess { name ->
                 DiagLog.info("preview", tr("Keybox exported to Download/{0} ({1}B)", name, bytes.size))
@@ -1745,6 +1734,30 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }.onFailure { t ->
                 DiagLog.warn("preview", tr("Export to Download failed: {0}", t.message))
                 _state.update { it.copy(message = tr("Export failed: {0}", t.message ?: tr("Unknown error"))) }
+            }
+        }
+    }
+
+    /** Saves the keybox produced by RKP self-signing into the public Download directory. */
+    fun saveRkpKeyboxToDownloads() {
+        val result = _state.value.rkp.result
+        val xml = result?.keyboxXml
+        if (result?.success != true || xml.isNullOrBlank()) {
+            _state.update { it.copy(message = tr("No exportable keybox")) }
+            return
+        }
+        val bytes = xml.toByteArray(Charsets.UTF_8)
+        viewModelScope.launch {
+            val stamp = com.minosuko.kitsunebox.ui.fileStampSeconds()
+            val outcome = withContext(Dispatchers.IO) {
+                writeXmlToDownloads(bytes) { resolver -> uniqueDownloadName(resolver, "rkp-keybox-$stamp") }
+            }
+            outcome.onSuccess { name ->
+                DiagLog.info("rkp", tr("Keybox exported to Download/{0} ({1}B)", name, bytes.size))
+                _state.update { it.copy(message = tr("Saved to Download/{0}", name)) }
+            }.onFailure { t ->
+                DiagLog.warn("rkp", tr("Export to Download failed: {0}", t.message))
+                _state.update { it.copy(message = tr("Save failed: {0}", t.message ?: tr("Unknown error"))) }
             }
         }
     }
@@ -1938,7 +1951,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     // ---------------------------------------------------------------- Module load state
 
     fun checkModuleLoad() {
-        if (_state.value.moduleLoadChecking) return
+        // Wait until the Root check finishes (root is still null before that, which would be
+        // misreported as "root permission not granted"); refreshAll triggers checkModuleLoad afterwards.
+        if (_state.value.rootChecking || _state.value.moduleLoadChecking) return
         viewModelScope.launch {
             _state.update { it.copy(moduleLoadChecking = true) }
             val status = ModuleLoadChecker.check(_state.value.root)
@@ -1961,11 +1976,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val started = System.currentTimeMillis()
             _state.update { it.copy(attestationRunning = true) }
 
-            // Auto-refresh a missing or stale revocation list right before the check instead of
-            // refusing outright. If the network fetch fails, keep the previous behaviour: a stale
-            // list could silently pass a revoked keybox, so no verdict is shown.
+            // Revocation list: cache first, bundled snapshot next. A stale list is still used for
+            // the verdict (flagged as expired in the result); only fetch online when no list exists
+            // at all, and refuse the verdict if that fetch fails.
             var snapshot = withContext(Dispatchers.IO) { RevocationStore.load(getApplication()) }
-            if (snapshot == null || snapshot.isStale()) {
+            if (snapshot == null) {
                 val refreshed = try {
                     withContext(Dispatchers.IO) { RevocationStore.fetch(getApplication()) }
                 } catch (cancel: kotlinx.coroutines.CancellationException) {
@@ -1984,22 +1999,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 } else {
                     awaitMinSpin(started)
-                    val stale = snapshot
                     _state.update {
                         it.copy(
                             attestationRunning = false,
                             attestation = null,
-                            revocationAt = stale?.fetchedAt ?: 0L,
-                            revocationCount = stale?.count ?: 0,
+                            revocationAt = 0L,
+                            revocationCount = 0,
                             revocationBlocked = true,
-                            message = if (stale == null) {
-                                tr("No revocation list yet; fetch the latest list before checking")
-                            } else {
-                                tr("Revocation list is older than 24 hours; fetch the latest list before checking")
-                            },
+                            message = tr("No revocation list yet; fetch the latest list before checking"),
                         )
                     }
-                    DiagLog.warn("attest", tr("Revocation list missing or stale; check refused"))
+                    DiagLog.warn("attest", tr("Revocation list missing; check refused"))
                     return@launch
                 }
             }
@@ -2008,14 +2018,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val result = AttestationChecker.check(getApplication(), timeoutMs)
             // Keep the spinner visible for at least MIN_ATTEST_SPIN_MS so the state change reads as a real check.
             awaitMinSpin(started)
-            val activeSnapshot = snapshot
             _state.update {
                 it.copy(
                     attestation = result,
                     attestationRunning = false,
                     revocationBlocked = false,
-                    revocationAt = activeSnapshot.fetchedAt,
-                    revocationCount = activeSnapshot.count,
+                    revocationAt = result.revocationAt ?: snapshot.fetchedAt,
+                    revocationCount = result.revocationCount ?: snapshot.count,
                 )
             }
         }
@@ -3546,11 +3555,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Saves the RKP CDI_Leaf seed (base64 or hex) and provisioning token, both device-local. */
-    fun setRkpConfig(seed: String, token: String) = updateSettings {
-        it.copy(rkpSeed = seed.trim(), rkpToken = token.trim())
-    }
-
     /**
      * Switches the in-app language. Stored labels that were generated with [tr] (root info,
      * module status, backup scan, attestation result) are refreshed so the whole UI follows.
@@ -3575,6 +3579,89 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setPowerSaver(enabled: Boolean) = updateSettings { it.copy(powerSaver = enabled) }
     fun setReduceMotion(enabled: Boolean) = updateSettings { it.copy(reduceMotion = enabled) }
     fun setScrollBlur(enabled: Boolean) = updateSettings { it.copy(scrollBlur = enabled) }
+
+    fun setRkpProtocol(protocol: RkpProtocol) {
+        if (_state.value.rkp.running) return
+        _state.update { it.copy(rkp = it.rkp.copy(protocol = protocol)) }
+    }
+
+    fun setRkpAutoOverwrite(enabled: Boolean) {
+        if (_state.value.rkp.running) return
+        updateSettings { it.copy(rkpAutoOverwrite = enabled) }
+        _state.update { it.copy(rkp = it.rkp.copy(autoOverwrite = enabled)) }
+    }
+
+    /**
+     * Duck's RKP signing runs in a separate `duckd` process; the generated result stays in memory.
+     * Whether to overwrite the current keybox is an explicit opt-in, and overwriting still goes
+     * through the normal backup / verification / rollback install flow.
+     */
+    fun runRkpSelfSign() {
+        if (_state.value.rkp.running) return
+        val protocol = _state.value.rkp.protocol
+        val auto = _settings.value.rkpAutoOverwrite
+        _state.update {
+            it.copy(rkp = it.rkp.copy(running = true, result = null, log = ""))
+        }
+        viewModelScope.launch {
+            val result = try {
+                RkpSelfSign.sign(
+                    context = getApplication(),
+                    protocol = protocol,
+                    autoOverwrite = auto,
+                    installTarget = _state.value.targetPath,
+                    onLog = { text ->
+                        _state.update { current ->
+                            if (current.rkp.running) {
+                                current.copy(rkp = current.rkp.copy(log = text))
+                            } else {
+                                current
+                            }
+                        }
+                    },
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (t: Throwable) {
+                val liveLog = _state.value.rkp.log
+                val errorLine = "unexpected error: ${t.javaClass.simpleName}"
+                RkpRunResult(
+                    success = false,
+                    protocol = protocol.wire,
+                    error = tr("Self-signing threw an exception: {0}", t.message ?: t.javaClass.simpleName),
+                    errorCode = "unexpected_error",
+                    log = if (liveLog.isBlank()) errorLine else "$liveLog\n$errorLine",
+                )
+            }
+            _state.update {
+                it.copy(
+                    rkp = it.rkp.copy(
+                        running = false,
+                        result = result,
+                        protocol = protocol,
+                        autoOverwrite = auto,
+                        log = result.log,
+                    ),
+                )
+            }
+            DiagLog.info(
+                "rkp",
+                tr(
+                    "RKP self-sign finished: success={0} protocol={1} attempts={2} errorCode={3} install={4} generated={5}",
+                    result.success,
+                    result.protocol ?: protocol.wire,
+                    result.attempts.size,
+                    result.errorCode ?: "-",
+                    result.install?.success?.toString() ?: "-",
+                    result.keyboxXml != null,
+                ),
+            )
+            val installedTarget = result.install?.target ?: _state.value.targetPath
+            if (result.install?.success == true && installedTarget != null) {
+                runCatching { loadCurrentKeybox(installedTarget) }
+            }
+        }
+    }
 
     fun setKeyColor(color: Long?) = updateSettings { it.copy(keyColor = color) }
 

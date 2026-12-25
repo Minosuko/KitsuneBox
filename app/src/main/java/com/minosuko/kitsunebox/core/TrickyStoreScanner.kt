@@ -104,14 +104,18 @@ object TrickyStoreScanner {
             appendLine("cat \"\$TSPROP_PATH\" 2>/dev/null")
             appendLine("echo MDPROP_END")
             appendLine("echo OMKPROP_START")
-            appendLine("cat /data/adb/modules/oh_my_keymint/module.prop 2>/dev/null")
+            appendLine("cat /data/adb/modules/oh_my_keymint/module.prop 2>/dev/null || cat /data/adb/modules_update/oh_my_keymint/module.prop 2>/dev/null")
             appendLine("echo OMKPROP_END")
             // OMK's keybox is consumed by its keymint daemon; probing the pid tells whether the
-            // daemon (and therefore the OMK keybox) is actually live.
+            // daemon (and therefore the OMK keybox) is actually live. The pid file may point to the
+            // wrapper script (oh_my_keymint/daemon) or the keymint binary itself, so verify cmdline.
             appendLine("echo OMKSTATE_START")
             appendLine("if [ -f /data/adb/omk/keymint-daemon.pid ]; then")
             appendLine("  p=\$(cat /data/adb/omk/keymint-daemon.pid 2>/dev/null)")
-            appendLine("  if [ -n \"\$p\" ] && kill -0 \"\$p\" 2>/dev/null; then echo RUNNING; else echo STALE; fi")
+            appendLine("  if [ -n \"\$p\" ] && kill -0 \"\$p\" 2>/dev/null; then")
+            appendLine("    c=\$(tr '\\0' ' ' < \"/proc/\$p/cmdline\" 2>/dev/null)")
+            appendLine("    case \"\$c\" in *oh_my_keymint/daemon*|*oh_my_keymint/keymint*|*omk/keymint*) echo RUNNING;; *) echo STALE;; esac")
+            appendLine("  else echo STALE; fi")
             appendLine("else echo ABSENT; fi")
             appendLine("echo OMKSTATE_END")
         }
@@ -245,7 +249,9 @@ object TrickyStoreScanner {
 
     /** Whether this candidate path belongs to Oh My Keymint (runtime directory / bundled module keybox). */
     private fun isOmkPath(path: String): Boolean =
-        path.startsWith("/data/adb/omk/") || path.startsWith("/data/adb/modules/oh_my_keymint/")
+        path.startsWith("/data/adb/omk/") ||
+            path.startsWith("/data/adb/modules/oh_my_keymint/") ||
+            path.startsWith("/data/adb/modules_update/oh_my_keymint/")
 
     /** Whether this candidate path belongs to the Tricky Store family (including OSS and TEESimulator derivatives). */
     private fun isTsPath(path: String): Boolean =
