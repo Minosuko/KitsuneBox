@@ -670,6 +670,7 @@ private fun HomeTab(
                 onClose = { nav.pop() },
             )
             RouteAbout -> AboutScreen(state, viewModel, back)
+            RouteRkp -> RkpScreen(state, viewModel, back, showToast)
             else -> {
                 if (route.startsWith("$RoutePifFingerprintDevice:")) {
                     PifFingerprintDeviceScreen(
