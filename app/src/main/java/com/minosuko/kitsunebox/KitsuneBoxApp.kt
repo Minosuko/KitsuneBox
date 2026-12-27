@@ -62,6 +62,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.LayoutDirection
 import com.minosuko.kitsunebox.ui.AboutScreen
+import com.minosuko.kitsunebox.ui.AppUpdateDialog
 import com.minosuko.kitsunebox.ui.BackupScreen
 import com.minosuko.kitsunebox.ui.KeyboxUpdateScreen
 import com.minosuko.kitsunebox.ui.DexoptScreen
@@ -106,6 +107,9 @@ import kotlinx.coroutines.delay
 import ui.feice.mochi.basic.MochiTabBar
 import ui.feice.mochi.basic.MochiTabBarDefaults
 import ui.feice.mochi.basic.MochiTabItem
+import ui.feice.mochi.basic.MochiDialog
+import ui.feice.mochi.basic.MochiDialogAction
+import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.basic.MochiProgressRing
 import ui.feice.mochi.basic.MochiToastHost
@@ -247,11 +251,45 @@ fun KitsuneBoxApp(viewModel: AppViewModel) {
 
         val showToast: (String) -> Unit = { message -> toast.show(message) }
         val openBrowser: (String) -> Unit = { url ->
-            runCatching {
+            val opened = runCatching {
                 context.startActivity(
                     Intent(Intent.ACTION_VIEW, url.toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 )
-            }
+            }.isSuccess
+            if (!opened) showToast(tr("No app can open this link"))
+        }
+
+        // Target anomaly that needs the user's confirmation, shown globally regardless of the active tab.
+        val targetAlert = state.targetAlert
+        if (targetAlert != null) {
+            MochiDialog(
+                visible = true,
+                onDismissRequest = { viewModel.consumeTargetAlert() },
+                title = when (targetAlert) {
+                    TargetAlert.CONFLICT -> tr("Detected two module families running at the same time")
+                    TargetAlert.DUAL_ENABLED -> tr("Both module families are enabled")
+                },
+                message = when (targetAlert) {
+                    TargetAlert.CONFLICT -> tr("Both the Tricky Store and Oh My Keymint families have running processes. Check which module is actually handling the key service, then choose manually under \"Target\". The target will not change automatically before you confirm.")
+                    TargetAlert.DUAL_ENABLED -> tr("Tricky Store and Oh My Keymint both compete for the keystore service. Disable or uninstall one and reboot. When only one family is running, the replace target still follows it automatically.")
+                },
+                actions = persistentListOf(
+                    MochiDialogAction(
+                        label = tr("Got it"),
+                        role = MochiDialogActionRole.Primary,
+                        onClick = { viewModel.consumeTargetAlert() },
+                    ),
+                ),
+            )
+        }
+
+        // Cold-start auto update check found a new version: show the dialog globally.
+        state.startupUpdate?.let { release ->
+            AppUpdateDialog(
+                release = release,
+                onDismiss = { viewModel.consumeStartupUpdate() },
+                onOpenRelease = { url -> openBrowser(url) },
+            )
         }
 
         val selectedTab = rememberSaveable { mutableIntStateOf(2) }

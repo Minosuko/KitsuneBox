@@ -2,6 +2,7 @@ package com.minosuko.kitsunebox.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -22,6 +24,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.minosuko.kitsunebox.AppState
 import com.minosuko.kitsunebox.AppViewModel
@@ -41,6 +44,7 @@ import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.basic.MochiSwitch
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.icons.MochiLucideIcon
+import ui.feice.mochi.list.MochiListCard
 import ui.feice.mochi.list.MochiListRow
 import ui.feice.mochi.list.mochiListSection
 import ui.feice.mochi.navigation.LocalMochiBottomBarInset
@@ -73,84 +77,51 @@ fun RkpScreen(
         subtitle = tr("Generate keybox with device RKP"),
         navigationIcon = navigationIcon,
     ) {
-        item(key = "rkp-notice") {
-            RkpStatusCard(
-                icon = "info",
-                title = tr("Experimental feature"),
-                summary = tr("Only some devices support this; generating requires network access. Failure does not modify the current keybox."),
-                container = glassContainerColor(),
-                content = scheme.onSurfaceVariant,
-            )
-        }
-
-        mochiListSection(
-            colors = glassColors,
-            key = "rkp-protocol",
-            header = tr("Signing protocol"),
-            footer = if (rkp.protocol == RkpProtocol.AUTO) {
-                tr("Automatically tries v2, v1, v1-native in order; fixed options do not fall back.")
-            } else {
-                tr("Only tries the selected protocol; no fallback on failure.")
-            },
-        ) {
-            row(key = "rkp-protocol-chips") {
-                MochiChipGroup(
-                    modifier = Modifier.fillMaxWidth(),
-                    wrap = true,
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                ) {
-                    RkpProtocol.entries.forEach { protocol ->
-                        MochiChip(
-                            label = protocolLabel(protocol),
-                            selected = rkp.protocol == protocol,
-                            enabled = !rkp.running,
-                            onClick = { viewModel.setRkpProtocol(protocol) },
-                        )
-                    }
-                }
-            }
-        }
-
-        mochiListSection(
-            colors = glassColors,
-            key = "rkp-write",
-            header = tr("After generation"),
-            footer = tr("Current target: {0}", state.targetPath ?: tr("Not determined yet")),
-        ) {
-            row(key = "rkp-auto-overwrite") {
-                MochiListRow(
-                    title = tr("Auto-overwrite current keybox"),
-                    subtitle = tr("Backs up first and rolls back on failure."),
-                    leading = { MochiLucideIcon("shield-check") },
-                    trailing = {
-                        MochiSwitch(
-                            checked = rkp.autoOverwrite,
-                            onCheckedChange = { viewModel.setRkpAutoOverwrite(it) },
-                            enabled = !rkp.running,
-                        )
-                    },
-                    enabled = !rkp.running,
-                )
-            }
-        }
-
-        mochiListSection(
-            colors = glassColors,
-            key = "rkp-start",
-        ) {
-            row(key = "rkp-start-button") {
+        item(key = "rkp-start") {
+            MochiListCard(colors = glassColors) {
                 Column(
                     Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 14.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            Modifier
+                                .size(44.dp)
+                                .clip(MochiTheme.shapes.large)
+                                .background(scheme.primaryContainer),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            MochiLucideIcon("shield-check", tint = scheme.onPrimaryContainer, size = 24.dp)
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                tr("Device RKP self-signing"),
+                                style = MochiTheme.textStyles.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            )
+                            Text(
+                                tr("Only some devices support this; generating requires network access. Failure does not modify the current keybox."),
+                                style = MochiTheme.textStyles.bodySmall,
+                                color = scheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 3.dp),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
                     MochiButton(
                         onClick = { showConfirm = true },
                         style = MochiButtonStyle.Filled,
                         enabled = !rkp.running,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
+                        if (rkp.running) {
+                            MochiActivityIndicator(size = 16.dp)
+                            Spacer(Modifier.width(8.dp))
+                        }
                         Text(if (rkp.running) tr("Self-signing…") else tr("Start self-signing"))
                     }
                 }
@@ -251,6 +222,57 @@ fun RkpScreen(
                         )
                     }
                 }
+            }
+        }
+
+        mochiListSection(
+            colors = glassColors,
+            key = "rkp-protocol",
+            header = tr("Signing protocol"),
+            footer = if (rkp.protocol == RkpProtocol.AUTO) {
+                tr("Automatically tries v2, v1, v1-native in order; fixed options do not fall back.")
+            } else {
+                tr("Only tries the selected protocol; no fallback on failure.")
+            },
+        ) {
+            row(key = "rkp-protocol-chips") {
+                MochiChipGroup(
+                    modifier = Modifier.fillMaxWidth(),
+                    wrap = true,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                ) {
+                    RkpProtocol.entries.forEach { protocol ->
+                        MochiChip(
+                            label = protocolLabel(protocol),
+                            selected = rkp.protocol == protocol,
+                            enabled = !rkp.running,
+                            onClick = { viewModel.setRkpProtocol(protocol) },
+                        )
+                    }
+                }
+            }
+        }
+
+        mochiListSection(
+            colors = glassColors,
+            key = "rkp-write",
+            header = tr("After generation"),
+            footer = tr("Current target: {0}", state.targetPath ?: tr("Not determined yet")),
+        ) {
+            row(key = "rkp-auto-overwrite") {
+                MochiListRow(
+                    title = tr("Auto-overwrite current keybox"),
+                    subtitle = tr("Backs up first and rolls back on failure."),
+                    leading = { MochiLucideIcon("shield-check") },
+                    trailing = {
+                        MochiSwitch(
+                            checked = rkp.autoOverwrite,
+                            onCheckedChange = { viewModel.setRkpAutoOverwrite(it) },
+                            enabled = !rkp.running,
+                        )
+                    },
+                    enabled = !rkp.running,
+                )
             }
         }
 

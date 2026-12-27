@@ -22,8 +22,8 @@ android {
         applicationId = "com.minosuko.kitsunebox"
         minSdk = 29
         targetSdk = 36
-        versionCode = 21
-        versionName = "3.7.1"
+        versionCode = 22
+        versionName = "3.7.2"
     }
 
     signingConfigs {
@@ -120,7 +120,7 @@ implementation("androidx.core:core-splashscreen:1.0.1")
     implementation("com.materialkolor:material-color-utilities:4.1.1")
 
     // mochi-compose component library (iOS-style Compose theme + components)
-    val mochiVersion = "0.6.6"
+    val mochiVersion = "0.7.0"
     implementation("io.github.feice11:mochi-compose:$mochiVersion")
     implementation("io.github.feice11:mochi-icons:$mochiVersion")
     implementation("io.github.feice11:mochi-ios:$mochiVersion")

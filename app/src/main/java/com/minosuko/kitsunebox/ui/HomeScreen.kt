@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import com.minosuko.kitsunebox.AppState
 import com.minosuko.kitsunebox.AppViewModel
 import com.minosuko.kitsunebox.core.AttestationVerdict
+import com.minosuko.kitsunebox.core.ModuleVariant
 import kotlinx.coroutines.delay
 import ui.feice.mochi.basic.MochiBarGroup
 import ui.feice.mochi.basic.MochiBarGroupItem
@@ -512,8 +513,16 @@ private fun HomeKeyboxModuleCard(
     val loading = state.rootChecking || state.keyboxLoading
     val now by produceState(System.currentTimeMillis(), expiry, loading) {
         if (loading || expiry == null) return@produceState
+        // This card only cares about days / thresholds / expiry: refresh on minute boundaries and
+        // at the expiry instant. The second-precision countdown lives in HomeKeyboxCountdown.
         while (true) {
-            delay(1_000)
+            val cur = System.currentTimeMillis()
+            if (cur >= expiry) {
+                value = cur
+                break
+            }
+            val untilMinute = 60_000L - (cur % 60_000L)
+            delay(minOf(untilMinute, expiry - cur).coerceAtLeast(16L))
             value = System.currentTimeMillis()
         }
     }
@@ -563,20 +572,21 @@ private fun HomeKeyboxModuleCard(
         expired -> tr("Expired on {0}", formatDate(expiry))
         else -> tr("Expires {0}", formatDate(expiry))
     }
-    val countdownText = if (!loading && granted && expiry != null && !expired) {
-        formatCountdown(remaining)
-    } else {
-        null
-    }
-
     val load = state.moduleLoad
-    val tsName = load?.tsName?.takeIf { it.isNotBlank() }
-        ?: state.scan?.module?.moduleName?.takeIf { it.isNotBlank() }
-        ?: "Tricky Store"
+    val tsName = if (load != null && (load.tsInstalled || load.tsRunning || load.tsVariant != ModuleVariant.UNKNOWN)) {
+        load.tsLabel
+    } else {
+        state.scan?.module?.moduleName?.takeIf { it.isNotBlank() } ?: "Tricky Store"
+    }
+    val omkName = if (load != null && (load.omkInstalled || load.omkRunning || load.omkVariant != ModuleVariant.UNKNOWN)) {
+        load.omkShortLabel
+    } else {
+        "OMK"
+    }
     val moduleTitle = when {
-        load?.tsInstalled == true && load.omkInstalled -> "$tsName + Oh My Keymint"
+        load?.tsInstalled == true && load.omkInstalled -> "$tsName + $omkName"
         load?.tsInstalled == true -> tsName
-        load?.omkInstalled == true -> "Oh My Keymint"
+        load?.omkInstalled == true -> omkName
         load?.tsResidualConfig == true -> tr("Tricky Store · config only")
         else -> tsName
     }
@@ -586,15 +596,18 @@ private fun HomeKeyboxModuleCard(
         load == null -> tr("Not checked")
         moduleUnknown -> tr("Status unknown")
         load.conflict -> tr("Running conflict")
+        load.tsRunningWhileDisabled || load.omkRunningWhileDisabled -> tr("Disabled")
         load.tsRunning || load.omkRunning -> tr("Running")
         !load.tsInstalled && !load.omkInstalled -> tr("Not installed")
-        !(load.tsEnabled || (load.omkInstalled && load.omkEnabled)) -> tr("Disabled")
+        load.headline == tr("Incomplete install") -> tr("Incomplete install")
+        !(load.tsEnabled || load.omkEnabled) -> tr("Disabled")
         else -> tr("Not running")
     }
     val moduleRunning = load?.tsRunning == true || load?.omkRunning == true
     val moduleError = !state.moduleLoadChecking && load != null && !moduleUnknown &&
         (load.conflict || (!load.tsInstalled && !load.omkInstalled) ||
-            !(load.tsEnabled || (load.omkInstalled && load.omkEnabled)))
+            !(load.tsEnabled || load.omkEnabled) || load.bothEnabled ||
+            load.tsIncomplete || load.omkIncomplete)
     val modulePillContainer = when {
         moduleError -> StateRed.copy(alpha = 0.16f)
         moduleRunning -> StateGreen.copy(alpha = 0.16f)
@@ -719,15 +732,9 @@ private fun HomeKeyboxModuleCard(
                         color = accent,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    if (countdownText != null) {
+                    if (!loading && granted && expiry != null && !expired) {
                         Spacer(Modifier.height(5.dp))
-                        Text(
-                            countdownText,
-                            style = textStyles.bodySmall.copy(fontWeight = FontWeight.Medium),
-                            color = accent,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        HomeKeyboxCountdown(expiry = expiry, color = accent)
                     }
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -807,6 +814,33 @@ private fun HomeKeyboxModuleCard(
             }
         }
     }
+}
+
+/**
+ * Isolated second-precision countdown: only this line recomposes each second, so the rest of the
+ * keybox / module card (ring, bar, title, snapshot) no longer recomposes every second. Stops at expiry.
+ */
+@Composable
+private fun HomeKeyboxCountdown(expiry: Long, color: Color) {
+    val textStyles = MochiTheme.textStyles
+    val now by produceState(System.currentTimeMillis(), expiry) {
+        while (true) {
+            val cur = System.currentTimeMillis()
+            if (cur >= expiry) {
+                value = cur
+                break
+            }
+            delay((1_000L - (cur % 1_000L) + 16L).coerceAtLeast(16L))
+            value = System.currentTimeMillis()
+        }
+    }
+    Text(
+        formatCountdown(expiry - now),
+        style = textStyles.bodySmall.copy(fontWeight = FontWeight.Medium),
+        color = color,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
 }
 
 /** Thin remaining-lifetime bar shown underneath the keybox info, animated like the ring. */

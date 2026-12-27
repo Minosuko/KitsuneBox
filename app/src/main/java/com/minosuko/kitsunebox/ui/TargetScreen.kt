@@ -22,9 +22,9 @@ import ui.feice.mochi.list.MochiListRow
 import ui.feice.mochi.list.mochiListSection
 import ui.feice.mochi.navigation.MochiLazyCompactTitleScaffold
 import com.minosuko.kitsunebox.i18n.tr
+import ui.feice.mochi.icons.MochiLucideIcon
 import ui.feice.mochi.list.rows
 import ui.feice.mochi.theme.MochiTheme
-import ui.feice.mochi.basic.Text
 
 @Composable
 fun TargetScreen(
@@ -35,12 +35,88 @@ fun TargetScreen(
 ) {
     var manual by remember { mutableStateOf(state.targetPath.orEmpty()) }
     val candidates = state.scan?.candidates.orEmpty()
+    val scheme = MochiTheme.colorScheme
+    val active = state.targetPath
+    val load = state.moduleLoad
+    val tsName = load?.tsLabel ?: state.scan?.module?.moduleName ?: "Tricky Store"
+    val omkName = load?.omkShortLabel ?: "OMK"
+    val warning = when {
+        load == null -> null
+        load.bothEnabled -> tr("When both families are enabled, disable one and reboot the device.")
+        load.tsRunningWhileDisabled || load.omkRunningWhileDisabled -> load.detail
+        else -> null
+    }
 
     val glassColors = glassListColors()
 MochiLazyCompactTitleScaffold(
         title = tr("Target"),
+        subtitle = tr("Automatically follows the active module"),
         navigationIcon = navigationIcon,
     ) {
+        if (warning != null) {
+            mochiListSection(colors = glassColors, key = "target-warning") {
+                row(key = "warning") {
+                    MochiListRow(
+                        title = tr("Note"),
+                        subtitle = warning,
+                        leading = {
+                            MochiLucideIcon(
+                                if (load?.bothEnabled == true) "triangle-exclamation-point" else "rotate-cw",
+                                tint = if (load?.bothEnabled == true) scheme.error else scheme.tertiary,
+                                size = 18.dp,
+                            )
+                        },
+                    )
+                }
+            }
+        }
+
+        mochiListSection(
+            colors = glassColors,
+            key = "targets",
+            header = tr("Write location"),
+            footer = tr("Only these two paths are supported; the default is chosen automatically from the running module, with a backup before writing."),
+        ) {
+            row(key = "tricky-store") {
+                val selected = active == TrickyStoreScanner.TS_TARGET
+                val installed = load?.tsInstalled ?: (state.scan?.module?.installed == true)
+                val running = load?.tsRunning == true
+                MochiListRow(
+                    title = tsName,
+                    subtitle = TrickyStoreScanner.TS_TARGET,
+                    value = when {
+                        running -> tr("Running")
+                        !installed -> tr("Not installed")
+                        else -> tr("Installed")
+                    },
+                    checked = selected,
+                    onClick = {
+                        viewModel.selectTarget(TrickyStoreScanner.TS_TARGET)
+                        showToast(tr("Switched to {0}", tsName))
+                    },
+                )
+            }
+            row(key = "oh-my-keymint") {
+                val selected = active == TrickyStoreScanner.OMK_TARGET
+                val installed = load?.omkInstalled ?: (state.scan?.omk != null)
+                val running = load?.omkRunning == true
+                MochiListRow(
+                    title = omkName,
+                    subtitle = TrickyStoreScanner.OMK_TARGET,
+                    value = when {
+                        running -> tr("Running")
+                        !installed -> tr("Not installed")
+                        else -> tr("Installed")
+                    },
+                    checked = selected,
+                    onClick = {
+                        viewModel.selectTarget(TrickyStoreScanner.OMK_TARGET)
+                        showToast(tr("Switched to {0}", omkName))
+                    },
+                )
+            }
+        }
+
         mochiListSection(colors = glassColors,
             key = "candidates",
             header = tr("Discovered keybox.xml files"),

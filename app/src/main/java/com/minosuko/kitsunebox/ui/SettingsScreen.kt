@@ -80,6 +80,13 @@ fun SettingsScreen(
                     trailing = { MochiSwitch(settings.autoCheckRoot, { viewModel.setAutoCheckRoot(it) }) },
                 )
             }
+            row(key = "auto-update") {
+                MochiListRow(
+                    title = tr("Check for updates on launch"),
+                    subtitle = tr("Show a dialog when a new version is found"),
+                    trailing = { MochiSwitch(settings.autoCheckUpdate, { viewModel.setAutoCheckUpdate(it) }) },
+                )
+            }
         }
 
         // Theme (colors, glass, display, gestures, background) lives on its own subtab.

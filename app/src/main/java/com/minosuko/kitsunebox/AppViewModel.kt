@@ -29,8 +29,13 @@ import com.minosuko.kitsunebox.core.KeyboxAutoUpdater
 import com.minosuko.kitsunebox.core.KeyboxInstaller
 import com.minosuko.kitsunebox.core.KeyboxMeta
 import com.minosuko.kitsunebox.core.KeyboxParser
+import com.minosuko.kitsunebox.core.AppRelease
+import com.minosuko.kitsunebox.core.AppUpdateChecker
+import com.minosuko.kitsunebox.core.ModuleFamily
 import com.minosuko.kitsunebox.core.ModuleLoadChecker
 import com.minosuko.kitsunebox.core.ModuleLoadStatus
+import com.minosuko.kitsunebox.core.TargetAutoSelector
+import com.minosuko.kitsunebox.core.TargetDecision
 import com.minosuko.kitsunebox.core.ModuleUpdateChecker
 import com.minosuko.kitsunebox.core.CatalogDownload
 import com.minosuko.kitsunebox.core.CatalogDownloadStore
@@ -213,6 +218,8 @@ data class AppUpdateUi(
     val available: Boolean = false,
     val latestVersion: String? = null,
     val releaseUrl: String? = null,
+    val notes: String? = null,
+    val publishedAt: String? = null,
     val apkUrl: String? = null,
     val apkSize: Long = 0,
     val checkingError: String? = null,
@@ -220,6 +227,9 @@ data class AppUpdateUi(
     /** 0f..1f while [downloading]. */
     val progress: Float = 0f,
 )
+
+/** Replacement-target situations that need user confirmation. */
+enum class TargetAlert { CONFLICT, DUAL_ENABLED }
 
 /** Developer-options state read through root; null means "not read yet" or "not available". */
 data class DeveloperSettings(
@@ -292,6 +302,8 @@ data class AppState(
     val scanning: Boolean = false,
     val scan: TrickyStoreScan? = null,
     val targetPath: String? = null,
+    /** Target anomaly needing user confirmation; shown as a global dialog and cleared by consumeTargetAlert. */
+    val targetAlert: TargetAlert? = null,
     val currentMeta: KeyboxMeta? = null,
     /** Reading/parsing the current keybox.xml: shown as a skeleton on Home instead of flashing "not read". */
     val keyboxLoading: Boolean = false,
@@ -338,6 +350,8 @@ data class AppState(
     val rkp: RkpUi = RkpUi(),
     /** In-app self-update (checked against this project's GitHub releases). */
     val appUpdate: AppUpdateUi = AppUpdateUi(),
+    /** Newer release found by the cold-start automatic check; cleared after the global dialog is dismissed. */
+    val startupUpdate: AppRelease? = null,
     val developer: DeveloperSettings = DeveloperSettings(),
     val keyboxUpdate: KeyboxUpdateUi = KeyboxUpdateUi(),
     /** Play Integrity Fix management (module detection + pif.prop / pif.json editing). */
@@ -416,11 +430,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private var started = false
 
+    /** Any manually saved target still passes the same write boundary; invalid legacy values fall back to auto selection. */
+    private fun validSavedTarget(): String? = _settings.value.savedTarget?.takeIf {
+        KeyboxInstaller.targetPathError(it) == null
+    }
+
     fun start() {
         // Configuration changes/recomposition may call start again; the one-shot flag guarantees only a real cold start auto-detects.
         if (started) return
         started = true
         refreshRevocationInfo()
+        if (_settings.value.autoCheckUpdate) checkAppUpdate()
         _state.update {
             it.copy(dexopt = it.dexopt.copy(savedJob = DexoptStore.load(getApplication())))
         }
@@ -429,8 +449,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // silent (the cached/bundled copy stays on screen); release lookups keep their own 6 h cache.
         autoRefreshCatalog()
         autoRefreshBuiltInIndex()
-        // In-app update check: silent on failure, result shows on the About screen.
-        checkAppUpdate()
+        // In-app update check is silent on failure; automatic results also show on the About screen.
+        if (_settings.value.autoCheckUpdate) checkAppUpdate()
         if (_settings.value.autoCheckRoot) {
             refreshRoot()
             runAttestation()
@@ -585,37 +605,82 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 defaultTarget = TrickyStoreScanner.PRIMARY_TARGET,
                 warnings = listOf(tr("Root permission not granted; cannot read /data/adb")),
             )
-            val saved = _settings.value.savedTarget
+            val saved = validSavedTarget()
             _state.update {
                 it.copy(
                     scan = empty,
                     scanning = false,
                     keyboxLoading = false,
                     targetPath = saved ?: empty.defaultTarget,
+                    targetAlert = null,
+                    message = tr("Cannot confirm which module family is active. The replacement target is unchanged."),
                     currentMeta = null,
                 )
             }
             return
         }
         if (_state.value.scanning) return
-        _state.update { it.copy(scanning = true, keyboxLoading = true) }
-        val scan = TrickyStoreScanner.scan()
-        // When a target was chosen (savedTarget non-null) use it; otherwise fall back to the scan's
-        // recommended default -- do not reuse a stale _state targetPath, because the OMK daemon may
-        // have started/stopped since the last scan and the recommended target changed.
-        val saved = _settings.value.savedTarget
-        val target = saved ?: scan.defaultTarget
-        _state.update {
-            it.copy(
-                scan = scan,
-                targetPath = target,
-            )
-        }
+        _state.update { it.copy(scanning = true, moduleLoadChecking = true, keyboxLoading = true) }
         try {
-            loadCurrentKeybox(target)
-            checkModuleLoad()
+            // Module installed/enabled/running state is detected once by ModuleLoadChecker; both the
+            // keybox candidates and module info reuse this result instead of running a second pid /
+            // module.prop implementation.
+            val load = ModuleLoadChecker.check(_state.value.root)
+            _state.update { it.copy(moduleLoad = load, moduleLoadChecking = false) }
+            val scan = TrickyStoreScanner.scan(load)
+            val previousFamily = _settings.value.lastRunningFamily
+            when (val decision = TargetAutoSelector.decide(load)) {
+                is TargetDecision.Active -> {
+                    val changed = previousFamily != null && previousFamily != decision.family
+                    val label = if (decision.family == ModuleFamily.TRICKY_STORE) load.tsLabel else load.omkLabel
+                    if (_settings.value.savedTarget != decision.path || previousFamily != decision.family) {
+                        updateSettings {
+                            it.copy(
+                                savedTarget = decision.path,
+                                lastRunningFamily = decision.family,
+                            )
+                        }
+                    }
+                    _state.update {
+                        it.copy(
+                            scan = scan,
+                            targetPath = decision.path,
+                            targetAlert = if (load.bothEnabled) TargetAlert.DUAL_ENABLED else null,
+                            message = if (changed) tr("Replacement target switched automatically based on the running module: {0}", label) else it.message,
+                        )
+                    }
+                    loadCurrentKeybox(decision.path)
+                }
+                TargetDecision.Conflict -> {
+                    val target = validSavedTarget()
+                        ?: _state.value.targetPath?.takeIf { KeyboxInstaller.targetPathError(it) == null }
+                        ?: scan.defaultTarget
+                    _state.update {
+                        it.copy(
+                            scan = scan,
+                            targetPath = target,
+                            targetAlert = TargetAlert.CONFLICT,
+                        )
+                    }
+                    loadCurrentKeybox(target)
+                }
+                TargetDecision.Uncertain -> {
+                    val target = validSavedTarget()
+                        ?: _state.value.targetPath?.takeIf { KeyboxInstaller.targetPathError(it) == null }
+                        ?: scan.defaultTarget
+                    _state.update {
+                        it.copy(
+                            scan = scan,
+                            targetPath = target,
+                            targetAlert = if (load.bothEnabled) TargetAlert.DUAL_ENABLED else null,
+                            message = tr("Cannot confirm which module family is active. The replacement target is unchanged."),
+                        )
+                    }
+                    loadCurrentKeybox(target)
+                }
+            }
         } finally {
-            _state.update { it.copy(scanning = false) }
+            _state.update { it.copy(scanning = false, moduleLoadChecking = false) }
         }
     }
 
@@ -1808,7 +1873,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 DiagLog.info("install", tr("Result {0}", result.title))
                 scanModule(true)
                 loadBackups()
-                checkModuleLoad()
             } catch (t: Throwable) {
                 DiagLog.error("install", tr("Write error"), t)
                 _state.update {
@@ -3181,9 +3245,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(appUpdate = it.appUpdate.copy(checking = true, checkingError = null)) }
             try {
                 val json = JSONObject(
-                    com.minosuko.kitsunebox.data.GitHubReleases.get(getApplication(), "Minosuko/KitsuneBox", manual),
+                    com.minosuko.kitsunebox.data.GitHubReleases.get(getApplication(), AppUpdateChecker.REPO, manual),
                 )
-                val tag = json.optString("tag_name").trim().removePrefix("v")
+                val release = AppUpdateChecker.parseRelease(json)
+                val tag = release.version
                 val assets = json.optJSONArray("assets")
                 var apkUrl: String? = null
                 var apkSize = 0L
@@ -3198,23 +3263,27 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
-                val cmp = ModuleUpdateChecker.compareVersions(
-                    BuildConfig.VERSION_NAME,
-                    tag.ifBlank { "0" },
-                )
-                val available = cmp != null && cmp < 0 && !apkUrl.isNullOrBlank()
+                val newer = AppUpdateChecker.isNewer(BuildConfig.VERSION_NAME, tag)
+                val available = newer && !apkUrl.isNullOrBlank()
                 _state.update {
                     it.copy(
                         appUpdate = it.appUpdate.copy(
                             checking = false,
                             available = available,
                             latestVersion = tag.ifBlank { null },
-                            releaseUrl = json.optString("html_url").ifBlank { null },
+                            releaseUrl = release.htmlUrl,
+                            notes = release.notes,
+                            publishedAt = release.publishedAt,
                             apkUrl = apkUrl,
                             apkSize = apkSize,
                             checkingError = null,
                         ),
                     )
+                }
+                if (!manual && _settings.value.autoCheckUpdate) {
+                    AppUpdateChecker.startupUpdate(BuildConfig.VERSION_NAME, release)?.let { prompt ->
+                        _state.update { it.copy(startupUpdate = prompt) }
+                    }
                 }
                 DiagLog.info(
                     "update",
@@ -3717,6 +3786,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setAutoCheckRoot(enabled: Boolean) = updateSettings { it.copy(autoCheckRoot = enabled) }
 
+    fun setAutoCheckUpdate(enabled: Boolean) = updateSettings { it.copy(autoCheckUpdate = enabled) }
+
     fun setShowGreenBadge(enabled: Boolean) = updateSettings { it.copy(showGreenBadge = enabled) }
 
     fun setKeepBackups(count: Int) = updateSettings { it.copy(keepBackups = count.coerceIn(1, 50)) }
@@ -3751,6 +3822,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun consumeMessage() {
         _state.update { it.copy(message = null) }
+    }
+
+    fun consumeStartupUpdate() {
+        _state.update { it.copy(startupUpdate = null) }
+    }
+
+    fun consumeTargetAlert() {
+        _state.update { it.copy(targetAlert = null) }
     }
 
     fun clearLog() = DiagLog.clear()

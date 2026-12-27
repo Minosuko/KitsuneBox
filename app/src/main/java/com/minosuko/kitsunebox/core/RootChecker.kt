@@ -28,7 +28,21 @@ object RootChecker {
         val idResult = try {
             // Without a su binary the call fails instantly; when it exists the user may need time to
             // tap "allow" in the root manager, so keep the longer timeout only for that case.
-            Shell.su("id", timeoutMs = if (suPath == null) 6_000 else 25_000)
+            // Combine id, root-manager directories, scanning daemons and SELinux into one su call:
+            // refreshing Home previously ran a second su session serially for the same data.
+            Shell.su(
+                """
+                id
+                for d in /data/adb/magisk /data/adb/ksu /data/adb/ap /data/adb/apd /data/adb/ksud; do
+                  [ -e "${'$'}d" ] && echo "DIR:${'$'}d"
+                done
+                [ -n "${'$'}(pidof apd 2>/dev/null)" ] && echo "PROC:apd"
+                [ -n "${'$'}(pidof ksud 2>/dev/null)" ] && echo "PROC:ksud"
+                [ -n "${'$'}(pidof magiskd 2>/dev/null)" ] && echo "PROC:magiskd"
+                echo "SELINUX:${'$'}(getenforce 2>/dev/null)"
+                """.trimIndent(),
+                timeoutMs = if (suPath == null) 6_000 else 25_000,
+            )
         } catch (t: Throwable) {
             ShellResult(-2, "", t.message ?: tr("Failed to invoke su"))
         }
@@ -62,20 +76,9 @@ object RootChecker {
             )
         }
 
-        val probe = Shell.su(
-            """
-            for d in /data/adb/magisk /data/adb/ksu /data/adb/ap /data/adb/apd /data/adb/ksud; do
-              [ -e "${'$'}d" ] && echo "DIR:${'$'}d"
-            done
-            [ -n "${'$'}(pidof apd 2>/dev/null)" ] && echo "PROC:apd"
-            [ -n "${'$'}(pidof ksud 2>/dev/null)" ] && echo "PROC:ksud"
-            [ -n "${'$'}(pidof magiskd 2>/dev/null)" ] && echo "PROC:magiskd"
-            echo "SELINUX:${'$'}(getenforce 2>/dev/null)"
-            """.trimIndent(),
-        )
-        val dirs = probe.out.lineSequence().filter { it.startsWith("DIR:") }.map { it.removePrefix("DIR:") }.toList()
-        val procs = probe.out.lineSequence().filter { it.startsWith("PROC:") }.map { it.removePrefix("PROC:") }.toList()
-        val selinux = probe.out.lineSequence().firstOrNull { it.startsWith("SELINUX:") }
+        val dirs = idResult.out.lineSequence().filter { it.startsWith("DIR:") }.map { it.removePrefix("DIR:") }.toList()
+        val procs = idResult.out.lineSequence().filter { it.startsWith("PROC:") }.map { it.removePrefix("PROC:") }.toList()
+        val selinux = idResult.out.lineSequence().firstOrNull { it.startsWith("SELINUX:") }
             ?.removePrefix("SELINUX:")?.trim()?.ifBlank { null }
 
         // Detect the manager by the *running daemon* first (apd / ksud / magiskd): that is the definitive

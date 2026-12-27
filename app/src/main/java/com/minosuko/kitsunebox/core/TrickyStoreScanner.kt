@@ -34,14 +34,21 @@ data class TrickyStoreScan(
 )
 
 /**
- * Locates the keybox.xml the device actually uses. Two backend families are understood:
+ * Locates the currently used keybox.xml and builds the existing [TrickyStoreScan] view model.
  *
- * - **Tricky Store family** (Tricky Store, Tricky Store OSS, TEESimulator, TEESimulator-RS):
- *   `/data/adb/tricky_store/keybox.xml` (root:root, 600). They share the same module id and
- *   configuration layout; only the daemon process name and module.prop display name differ.
- * - **Oh My Keymint (OMK)**: `/data/adb/omk/omkdata/keybox.xml`, falling back to
- *   `/data/misc/keystore/omk/keybox.xml`, owned by the **keystore user** (dir 770 / file 600).
- *   When OMK's keymint daemon is running, its keybox is the one that matters.
+ * Only keybox candidates are probed here; "installed / enabled / running" comes from the passed
+ * [ModuleLoadStatus] collected once by [ModuleLoadChecker], instead of a second pid / module.prop
+ * implementation.
+ *
+ * Supported keybox paths:
+ * - **Tricky Store family** (Tricky Store, AlwaysStrong, TrickyStoreOSS, TEESimulator-RS,
+ *   TEESimulator): `/data/adb/tricky_store/keybox.xml` (root:root 600).
+ * - **Oh My Keymint family** (OMK, CustomMyKeymint): `/data/adb/omk/omkdata/keybox.xml`
+ *   where `/data/adb/omk/omkdata` is a directory symlink (`ln -s /data/misc/keystore/omk`);
+ *   keybox.xml itself is `/data/misc/keystore/omk/keybox.xml`, owned by the **keystore user**
+ *   (dir 770 / file 600). Writes resolve the intermediate directory link to the real file so
+ *   `mv` does not replace the symlink. The owners and directory modes differ, and writes must
+ *   distinguish them or the OMK daemon cannot read the file.
  */
 object TrickyStoreScanner {
 
@@ -51,26 +58,11 @@ object TrickyStoreScanner {
     /** Legacy name: most installs mean the Tricky Store target. */
     const val PRIMARY_TARGET = TS_TARGET
 
-    /** Tricky Store family module directories, in detection priority order. */
-    private val tsModuleDirs = listOf(
-        "/data/adb/modules/tricky_store",
-        "/data/adb/modules/teesimulator",
-        "/data/adb/modules/teesim",
-        "/data/adb/modules_update/tricky_store",
-        "/data/adb/modules_update/teesimulator",
-        "/data/adb/modules_update/teesim",
-    )
-
-    private val omkModuleDirs = listOf(
-        "/data/adb/modules/oh_my_keymint",
-        "/data/adb/modules_update/oh_my_keymint",
-    )
-
-    private val moduleDirs = tsModuleDirs + omkModuleDirs
-
+    /** All known keybox paths, including module-bundled copies and teesimulator / teesim variants. */
     private val candidatePaths = listOf(
         TS_TARGET,
         OMK_TARGET,
+        "/data/misc/keystore/omk/keybox.xml",
         "/data/adb/modules/tricky_store/keybox.xml",
         "/data/adb/modules/teesimulator/keybox.xml",
         "/data/adb/modules/teesim/keybox.xml",
@@ -84,40 +76,15 @@ object TrickyStoreScanner {
         // and backup files are now managed centrally by BackupStore.
     ).distinct()
 
-    suspend fun scan(): TrickyStoreScan {
+    suspend fun scan(load: ModuleLoadStatus): TrickyStoreScan {
         val warnings = mutableListOf<String>()
 
         val script = buildString {
-            appendLine("for d in ${moduleDirs.joinToString(" ")}; do")
-            appendLine("  if [ -d \"\$d\" ]; then echo \"DIR|\$d\"; fi")
-            appendLine("done")
-            appendLine("for f in ${candidatePaths.joinToString(" ")}; do")
-            appendLine("  if [ -f \"\$f\" ]; then")
-            appendLine("    echo \"FILE|\$f|\$(stat -c %s \"\$f\" 2>/dev/null)|\$(stat -c %Y \"\$f\" 2>/dev/null)\"")
-            appendLine("  fi")
-            appendLine("done")
-            appendLine("TSPROP_PATH=")
-            appendLine("for d in ${tsModuleDirs.joinToString(" ")}; do")
-            appendLine("  if [ -f \"\$d/module.prop\" ]; then TSPROP_PATH=\"\$d/module.prop\"; break; fi")
-            appendLine("done")
-            appendLine("echo MDPROP_START")
-            appendLine("cat \"\$TSPROP_PATH\" 2>/dev/null")
-            appendLine("echo MDPROP_END")
-            appendLine("echo OMKPROP_START")
-            appendLine("cat /data/adb/modules/oh_my_keymint/module.prop 2>/dev/null || cat /data/adb/modules_update/oh_my_keymint/module.prop 2>/dev/null")
-            appendLine("echo OMKPROP_END")
-            // OMK's keybox is consumed by its keymint daemon; probing the pid tells whether the
-            // daemon (and therefore the OMK keybox) is actually live. The pid file may point to the
-            // wrapper script (oh_my_keymint/daemon) or the keymint binary itself, so verify cmdline.
-            appendLine("echo OMKSTATE_START")
-            appendLine("if [ -f /data/adb/omk/keymint-daemon.pid ]; then")
-            appendLine("  p=\$(cat /data/adb/omk/keymint-daemon.pid 2>/dev/null)")
-            appendLine("  if [ -n \"\$p\" ] && kill -0 \"\$p\" 2>/dev/null; then")
-            appendLine("    c=\$(tr '\\0' ' ' < \"/proc/\$p/cmdline\" 2>/dev/null)")
-            appendLine("    case \"\$c\" in *oh_my_keymint/daemon*|*oh_my_keymint/keymint*|*omk/keymint*) echo RUNNING;; *) echo STALE;; esac")
-            appendLine("  else echo STALE; fi")
-            appendLine("else echo ABSENT; fi")
-            appendLine("echo OMKSTATE_END")
+            for (path in candidatePaths) {
+                appendLine("if [ -f \"$path\" ]; then")
+                appendLine("  echo \"FILE|$path|\$(stat -c %s \"$path\" 2>/dev/null)|\$(stat -c %Y \"$path\" 2>/dev/null)\"")
+                appendLine("fi")
+            }
         }
 
         val result = Shell.su(script)
@@ -126,18 +93,11 @@ object TrickyStoreScanner {
             DiagLog.warn("scan", tr("Scan failed: {0}", result.brief()))
         }
         // When output exceeds the 8MB cap it is truncated; missing lines would be misread as
-        // "module / candidate absent", so discard the whole result.
+        // "candidate absent", so discard the whole result.
         if (result.truncated) {
             DiagLog.error("scan", tr("Scan output truncated (over 8MB); parsing abandoned"))
             return TrickyStoreScan(
-                module = ModuleInfo(
-                    installed = false,
-                    installDir = null,
-                    moduleName = null,
-                    version = null,
-                    versionCode = null,
-                    description = null,
-                ),
+                module = moduleInfo(load, ModuleFamily.TRICKY_STORE, installDir = null),
                 candidates = emptyList(),
                 defaultTarget = TS_TARGET,
                 warnings = warnings + tr("Scan output exceeded the 8MB limit and was discarded. Check for an abnormally large module.prop and try again."),
@@ -147,10 +107,7 @@ object TrickyStoreScanner {
             )
         }
 
-        val body = result.out
-        val dirs = body.lineSequence().filter { it.startsWith("DIR|") }.map { it.removePrefix("DIR|") }.toList()
-
-        val files = body.lineSequence()
+        val files = result.out.lineSequence()
             .filter { it.startsWith("FILE|") }
             .mapNotNull { line ->
                 val parts = line.split("|")
@@ -163,77 +120,35 @@ object TrickyStoreScanner {
             .filterNot { it.path.contains(".bak") }
             .toList()
 
-        // k=v parser shared by the Tricky Store and Oh My Keymint module.prop blobs.
-        fun parseProps(text: String): Map<String, String> = text.lineSequence()
-            .mapNotNull { line ->
-                val idx = line.indexOf('=')
-                if (idx <= 0) null else line.substring(0, idx).trim() to line.substring(idx + 1).trim()
-            }
-            .toMap()
+        val module = moduleInfo(load, ModuleFamily.TRICKY_STORE)
+        val omk = if (load.omkInstalled) moduleInfo(load, ModuleFamily.OH_MY_KEYMINT) else null
 
-        val props = parseProps(body.substringAfter("MDPROP_START", "").substringBefore("MDPROP_END", ""))
-        val omkProps = parseProps(body.substringAfter("OMKPROP_START", "").substringBefore("OMKPROP_END", ""))
-        val omkState = body.substringAfter("OMKSTATE_START", "").substringBefore("OMKSTATE_END", "").trim()
-        val omkRunning = omkState == "RUNNING"
-
-        val moduleDir = tsModuleDirs.firstOrNull { it in dirs }
-        val omkDir = omkModuleDirs.firstOrNull { it in dirs }
-
-        // The candidate paths include both TS and OMK keyboxes, so a non-empty files list cannot be
-        // used as "TS installed": a leftover /data/adb/tricky_store config directory may contain a
-        // keybox.xml even after the module was uninstalled. Only the module directory/prop counts.
-        val installed = moduleDir != null || props.isNotEmpty()
-        val omkInstalled = omkDir != null || omkProps.isNotEmpty() || files.any { isOmkPath(it.path) }
-
-        val module = ModuleInfo(
-            installed = installed,
-            installDir = moduleDir,
-            moduleName = props["name"],
-            version = props["version"],
-            versionCode = props["versionCode"],
-            description = props["description"],
-        )
-
-        val omk = if (omkInstalled) {
-            ModuleInfo(
-                installed = true,
-                installDir = omkDir,
-                moduleName = omkProps["name"],
-                version = omkProps["version"],
-                versionCode = omkProps["versionCode"],
-                description = omkProps["description"],
-            )
-        } else {
-            null
+        if (!load.tsInstalled && !load.omkInstalled) {
+            warnings += load.detail
+        }
+        if (load.tsMultipleInstalled || load.tsMultipleEnabled || load.bothEnabled) {
+            warnings += load.detail
         }
 
-        if (!installed && !omkInstalled) {
-            warnings += tr("No Tricky Store module directory or keybox.xml found")
-        }
-        if (installed && omkInstalled) {
-            warnings += if (omkRunning) {
-                tr("Both Tricky Store and Oh My Keymint are installed; the OMK daemon is running, so its keybox takes precedence")
-            } else {
-                tr("Both Tricky Store and Oh My Keymint are installed; the OMK daemon is not running, so Tricky Store takes precedence")
-            }
-        }
-        if (files.size > 1) {
-            warnings += tr("Found {0} keybox.xml files; using {1} by default", files.size, PRIMARY_TARGET)
-        }
-
-        // The recommended target follows whichever backend actually provides the keybox:
-        // - OMK with a live keymint daemon wins — write to its keybox;
-        // - only OMK installed (no TS) — write to OMK;
-        // - otherwise Tricky Store, the classic target.
+        // Default target follows the module actually serving keystore requests:
+        // - only OMK running (TS not running) -> OMK;
+        // - TS running -> TS (including both-running conflict, keeping the old default while detail warns);
+        // - only OMK installed (no TS) -> OMK;
+        // - otherwise TS, for backwards compatibility.
         val defaultTarget = when {
-            omkInstalled && omkRunning -> OMK_TARGET
-            omkInstalled && !installed -> OMK_TARGET
+            load.omkRunning && !load.tsRunning -> OMK_TARGET
+            load.tsRunning -> TS_TARGET
+            load.omkInstalled && !load.tsInstalled -> OMK_TARGET
             else -> TS_TARGET
         }
 
         DiagLog.info(
             "scan",
-            tr("TS={0} OMK={1} OMKRunning={2} Directory={3} Candidates={4} Default={5}", installed, omkInstalled, omkRunning, moduleDir ?: "-", files.size, defaultTarget),
+            tr(
+                "TS={0} OMK={1} OMKRunning={2} Directory={3} Candidates={4} Default={5}",
+                load.tsInstalled, load.omkInstalled, load.omkRunning,
+                module.installDir ?: "-", files.size, defaultTarget,
+            ),
         )
 
         return TrickyStoreScan(
@@ -242,26 +157,72 @@ object TrickyStoreScanner {
             defaultTarget = defaultTarget,
             warnings = warnings,
             omk = omk,
-            omkRunning = omkRunning,
+            omkRunning = load.omkRunning,
             recommendedTarget = defaultTarget,
         )
     }
 
-    /** Whether this candidate path belongs to Oh My Keymint (runtime directory / bundled module keybox). */
-    private fun isOmkPath(path: String): Boolean =
-        path.startsWith("/data/adb/omk/") ||
-            path.startsWith("/data/adb/modules/oh_my_keymint/") ||
-            path.startsWith("/data/adb/modules_update/oh_my_keymint/")
-
-    /** Whether this candidate path belongs to the Tricky Store family (including OSS and TEESimulator derivatives). */
-    private fun isTsPath(path: String): Boolean =
-        path.startsWith("/data/adb/tricky_store/") ||
-            path.startsWith("/data/adb/modules/tricky_store/") ||
-            path.startsWith("/data/adb/modules_update/tricky_store/") ||
-            path.startsWith("/data/adb/modules/teesimulator/") ||
-            path.startsWith("/data/adb/modules_update/teesimulator/") ||
-            path.startsWith("/data/adb/modules/teesim/") ||
-            path.startsWith("/data/adb/modules_update/teesim/")
+    /**
+     * Converts the unified [ModuleLoadStatus] into the [ModuleInfo] used by UI.
+     * Prefers module.prop `name`; falls back to the recognized variant brand.
+     */
+    private fun moduleInfo(
+        load: ModuleLoadStatus,
+        family: ModuleFamily,
+        installDir: String? = null,
+    ): ModuleInfo {
+        return when (family) {
+            ModuleFamily.TRICKY_STORE -> {
+                val primary = load.tsPrimary
+                val id = primary?.id ?: "tricky_store"
+                ModuleInfo(
+                    installed = load.tsInstalled,
+                    installDir = installDir ?: when {
+                        primary == null && load.tsInstalled -> "/data/adb/modules/tricky_store"
+                        primary?.activeDirExists == true -> "/data/adb/modules/$id"
+                        primary?.updateDirExists == true -> "/data/adb/modules_update/$id"
+                        else -> null
+                    },
+                    moduleName = primary?.name?.takeIf { it.isNotBlank() }
+                        ?: primary?.variant?.displayName()
+                        ?: if (load.tsInstalled) ModuleVariant.TRICKY_STORE.displayName() else null,
+                    version = primary?.version ?: load.tsVersion,
+                    versionCode = primary?.versionCode,
+                    description = primary?.description,
+                )
+            }
+            ModuleFamily.OH_MY_KEYMINT -> {
+                val primary = load.omkPrimary
+                val id = primary?.id ?: "oh_my_keymint"
+                if (!load.omkInstalled) {
+                    ModuleInfo(
+                        installed = false,
+                        installDir = null,
+                        moduleName = null,
+                        version = null,
+                        versionCode = null,
+                        description = null,
+                    )
+                } else {
+                    ModuleInfo(
+                        installed = true,
+                        installDir = installDir ?: when {
+                            primary == null -> "/data/adb/modules/oh_my_keymint"
+                            primary.activeDirExists -> "/data/adb/modules/$id"
+                            primary.updateDirExists -> "/data/adb/modules_update/$id"
+                            else -> null
+                        },
+                        moduleName = primary?.name?.takeIf { it.isNotBlank() }
+                            ?: primary?.variant?.displayName()
+                            ?: ModuleVariant.OH_MY_KEYMINT.displayName(),
+                        version = primary?.version ?: load.omkVersion,
+                        versionCode = primary?.versionCode,
+                        description = primary?.description,
+                    )
+                }
+            }
+        }
+    }
 
     private fun originOf(path: String): String = when {
         path == TS_TARGET -> tr("Tricky Store / TEESimulator runtime directory")

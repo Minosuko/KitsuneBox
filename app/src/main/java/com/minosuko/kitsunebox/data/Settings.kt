@@ -2,6 +2,7 @@ package com.minosuko.kitsunebox.data
 
 import android.content.Context
 import androidx.core.content.edit
+import com.minosuko.kitsunebox.core.ModuleFamily
 
 enum class DarkMode { SYSTEM, LIGHT, DARK }
 enum class AppearanceStyle { MOCHI, NOTHING, IOS }
@@ -19,11 +20,15 @@ data class AppSettings(
     val predictiveBack: Boolean = true,
     val swipeTabs: Boolean = false,
     val autoCheckRoot: Boolean = true,
+    /** On every cold start, check GitHub for the latest Release and prompt when a newer build exists. */
+    val autoCheckUpdate: Boolean = true,
     /** Show the three-green badge on keybox rows. */
     val showGreenBadge: Boolean = true,
     val showArchivedByDefault: Boolean = false,
     /** Last confirmed keybox.xml path; reused on the next launch instead of asking again. */
     val savedTarget: String? = null,
+    /** Last module family auto-selected as active; only used to notify when the family changes. */
+    val lastRunningFamily: ModuleFamily? = null,
     /** How many `.bak` files the backup centre keeps when pruning. */
     val keepBackups: Int = 5,
     /** Ask for the device credential (PIN / pattern / biometric) right before writing. */
@@ -121,9 +126,14 @@ class SettingsStore(context: Context) {
         predictiveBack = prefs.getBoolean(KEY_PREDICTIVE, true),
         swipeTabs = prefs.getBoolean(KEY_SWIPE_TABS, false),
         autoCheckRoot = prefs.getBoolean(KEY_AUTO_ROOT, true),
+        autoCheckUpdate = prefs.getBoolean(KEY_AUTO_UPDATE, true),
         showGreenBadge = prefs.getBoolean(KEY_GREEN_BADGE, true),
         showArchivedByDefault = prefs.getBoolean(KEY_ARCHIVED, false),
         savedTarget = prefs.getString(KEY_TARGET, null)?.takeIf { it.isNotBlank() },
+        lastRunningFamily = runCatching {
+            val name = prefs.getString(KEY_LAST_RUNNING_FAMILY, null)
+            ModuleFamily.entries.firstOrNull { it.name == name }
+        }.getOrNull(),
         keepBackups = prefs.getInt(KEY_KEEP_BACKUPS, 5).coerceIn(1, 50),
         requireCredential = prefs.getBoolean(KEY_REQUIRE_CREDENTIAL, false),
         autoRestoreAccessibility = prefs.getBoolean(KEY_AUTO_ACCESSIBILITY, true),
@@ -188,9 +198,11 @@ class SettingsStore(context: Context) {
             putBoolean(KEY_PREDICTIVE, settings.predictiveBack)
             putBoolean(KEY_SWIPE_TABS, settings.swipeTabs)
             putBoolean(KEY_AUTO_ROOT, settings.autoCheckRoot)
+            putBoolean(KEY_AUTO_UPDATE, settings.autoCheckUpdate)
             putBoolean(KEY_GREEN_BADGE, settings.showGreenBadge)
             putBoolean(KEY_ARCHIVED, settings.showArchivedByDefault)
             putString(KEY_TARGET, settings.savedTarget)
+            putString(KEY_LAST_RUNNING_FAMILY, settings.lastRunningFamily?.name)
             putInt(KEY_KEEP_BACKUPS, settings.keepBackups)
             putBoolean(KEY_REQUIRE_CREDENTIAL, settings.requireCredential)
             putBoolean(KEY_AUTO_ACCESSIBILITY, settings.autoRestoreAccessibility)
@@ -247,9 +259,11 @@ class SettingsStore(context: Context) {
         const val KEY_PREDICTIVE = "predictive_back"
         const val KEY_SWIPE_TABS = "swipe_tabs"
         const val KEY_AUTO_ROOT = "auto_check_root"
+        const val KEY_AUTO_UPDATE = "auto_check_update"
         const val KEY_GREEN_BADGE = "show_green_badge"
         const val KEY_ARCHIVED = "show_archived"
         const val KEY_TARGET = "saved_target"
+        const val KEY_LAST_RUNNING_FAMILY = "last_running_family"
         const val KEY_KEEP_BACKUPS = "keep_backups"
         const val KEY_REQUIRE_CREDENTIAL = "require_credential"
         const val KEY_AUTO_ACCESSIBILITY = "auto_restore_accessibility"
