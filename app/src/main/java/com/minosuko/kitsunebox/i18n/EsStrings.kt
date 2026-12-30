@@ -1160,7 +1160,6 @@ internal object EsStrings {
         "Loaded {0} / {1}" to "Cargadas {0} / {1}",
         "Loading {0}/{1} keys…" to "Cargando {0}/{1} claves…",
         "Non-RKP or certificate extension has no manufacturer" to "No es RKP o la extensión del certificado no tiene fabricante",
-        "Parsing device sources; keys will appear when all are ready" to "Analizando orígenes de dispositivos; las claves aparecerán cuando todos estén listos",
         "Save to memory" to "Guardar en memoria",
         "Search file name, brand, SHA-256 or features" to "Buscar nombre de archivo, marca, SHA-256 o características",
         "mv/chmod failed: {0}" to "Error en mv/chmod: {0}",
@@ -1338,5 +1337,12 @@ internal object EsStrings {
         "{0} is enabled, but no running keystore service was detected. Try rebooting." to "{0} está habilitado, pero no se detectó ningún servicio de keystore en ejecución. Prueba a reiniciar.",
         "{0} is taking over the keystore service; {1} is also enabled. Keep only one and reboot." to "{0} está gestionando el servicio de keystore; {1} también está habilitado. Conserva solo uno y reinicia.",
         "{0} running" to "{0} en ejecución",
+        "Clear search and filters" to "Borrar búsqueda y filtros",
+        "Failed to resolve list security level for {0}: {1}: {2}" to "No se pudo resolver el nivel de seguridad de la lista para {0}: {1}: {2}",
+        "No keyboxes match the filters" to "Ningún keybox coincide con los filtros",
+        "Security level: {0}" to "Nivel de seguridad: {0}",
+        "Try another keyword or filter" to "Prueba otra palabra clave o filtro",
+        "Unrecognized" to "No reconocido",
+        "Parsing device sources and security levels" to "Analizando las fuentes de dispositivo y los niveles de seguridad",
     )
 }

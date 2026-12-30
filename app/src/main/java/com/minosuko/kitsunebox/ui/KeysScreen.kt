@@ -23,12 +23,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.minosuko.kitsunebox.AppState
 import com.minosuko.kitsunebox.AppViewModel
+import com.minosuko.kitsunebox.KeyboxSecurityState
+import com.minosuko.kitsunebox.core.KeyboxSecurityLevel
 import com.minosuko.kitsunebox.data.GreenRating
 import com.minosuko.kitsunebox.data.KeyboxItem
 import com.minosuko.kitsunebox.data.KeyboxRepository
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.delay
 import ui.feice.mochi.basic.MochiActivityIndicator
+import ui.feice.mochi.basic.MochiChip
+import ui.feice.mochi.basic.MochiChipGroup
 import ui.feice.mochi.basic.MochiBarGroup
 import ui.feice.mochi.basic.MochiBarGroupItem
 import ui.feice.mochi.basic.MochiButton
@@ -78,6 +82,9 @@ fun KeysScreen(
     if (selected != null) lastShown = selected
 
     var query by remember { mutableStateOf("") }
+    // Security-level filter: TEE / StrongBox are mutually exclusive; tapping again clears it.
+    var securityFilter by remember { mutableStateOf<KeyboxSecurityLevel?>(null) }
+    val hasActiveFilters = securityFilter != null
     // One seconds-level clock for the whole page, shared by the expiry gauges so every row does
     // not start its own timer.
     val nowMs by produceState(System.currentTimeMillis()) {
@@ -178,6 +185,28 @@ fun KeysScreen(
             }
         }
 
+        item(key = "security-filter") {
+            MochiChipGroup(
+                modifier = Modifier.fillMaxWidth(),
+                wrap = true,
+            ) {
+                MochiChip(
+                    label = "TEE",
+                    selected = securityFilter == KeyboxSecurityLevel.TEE,
+                    onClick = {
+                        securityFilter = if (securityFilter == KeyboxSecurityLevel.TEE) null else KeyboxSecurityLevel.TEE
+                    },
+                )
+                MochiChip(
+                    label = "StrongBox",
+                    selected = securityFilter == KeyboxSecurityLevel.STRONGBOX,
+                    onClick = {
+                        securityFilter = if (securityFilter == KeyboxSecurityLevel.STRONGBOX) null else KeyboxSecurityLevel.STRONGBOX
+                    },
+                )
+            }
+        }
+
         val hasFailure = state.sources.any { it.error != null }
         if (hasFailure && !state.keysLoading) {
             item(key = "retry") {
@@ -210,7 +239,7 @@ fun KeysScreen(
                         tr("Fetching key sources {0}/{1}", state.refreshDone, state.refreshTotal.coerceAtLeast(1))
                     }
                     val hint = if (total > 0) {
-                        tr("Parsing device sources; keys will appear when all are ready")
+                        tr("Parsing device sources and security levels")
                     } else {
                         tr("Fetching key list…")
                     }
@@ -283,6 +312,10 @@ fun KeysScreen(
                 .filter { it.sourceId == source.sourceId }
                 .filter { state.showArchived || it.usable }
                 .filter {
+                    securityFilter == null ||
+                        (state.keyboxSecurity[it.favoriteKey] as? KeyboxSecurityState.Resolved)?.level == securityFilter
+                }
+                .filter {
                     q.isBlank() ||
                         it.name.contains(q, ignoreCase = true) ||
                         it.uid.contains(q, ignoreCase = true) ||
@@ -314,21 +347,26 @@ fun KeysScreen(
                         MochiEmptyState(
                             title = when {
                                 q.isNotBlank() -> tr("No matching keyboxes")
+                                hasActiveFilters -> tr("No keyboxes match the filters")
                                 state.showArchived -> tr("No entries")
                                 else -> tr("No usable keyboxes")
                             },
                             message = when {
                                 q.isNotBlank() -> tr("Try another keyword, or clear the search")
+                                hasActiveFilters -> tr("Try another keyword or filter")
                                 state.showArchived -> tr("This source returned no entries this time")
                                 else -> tr("Switch to \"All\" to view expired and revoked archives")
                             },
                             icon = { MochiLucideIcon("key") },
                             action = {
-                                if (q.isNotBlank()) {
+                                if (q.isNotBlank() || hasActiveFilters) {
                                     MochiButton(
-                                        onClick = { query = "" },
+                                        onClick = {
+                                            query = ""
+                                            securityFilter = null
+                                        },
                                         style = MochiButtonStyle.Tonal,
-                                    ) { Text(tr("Clear search")) }
+                                    ) { Text(tr("Clear search and filters")) }
                                 } else {
                                     MochiButton(
                                         onClick = { viewModel.loadKeys() },
@@ -341,10 +379,22 @@ fun KeysScreen(
                 } else {
                     rows(visibleRows, key = { it.uid }) { item ->
                         val brand = item.rkpBrand
-                        val brandTrailing: (@Composable () -> Unit)? = if (brand != null) {
-                            { RkpBrandPill(brand = brand, compact = true) }
-                        } else {
-                            null
+                        val securityState = state.keyboxSecurity[item.favoriteKey]
+                        val titleTrailing: (@Composable () -> Unit)? = when {
+                            brand != null -> {
+                                {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        RkpBrandPill(brand = brand, compact = true)
+                                        if (item.sourceId == KeyboxRepository.EVOKER_ID) {
+                                            KeyboxSecurityBadge(state = securityState)
+                                        }
+                                    }
+                                }
+                            }
+                            item.sourceId == KeyboxRepository.EVOKER_ID -> {
+                                { KeyboxSecurityBadge(state = securityState) }
+                            }
+                            else -> null
                         }
                          Column(
                              Modifier.fillMaxWidth().then(
@@ -364,7 +414,7 @@ fun KeysScreen(
                                 title = item.name,
                                 subtitle = subtitleOf(item),
                                 leading = { MochiLucideIcon("key") },
-                                titleTrailing = brandTrailing,
+                                titleTrailing = titleTrailing,
                                 status = {
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         if (showGreenBadge) GreenChip(item.green)
@@ -396,7 +446,7 @@ fun KeysScreen(
         visible = selected != null,
         onDismissRequest = { selected = null },
         title = dialogItem?.name.orEmpty(),
-        message = dialogItem?.let { describe(it) },
+        message = dialogItem?.let { describe(it, state.keyboxSecurity[it.favoriteKey]) },
         actions = persistentListOf(
             MochiDialogAction(tr("Cancel"), MochiDialogActionRole.Cancel),
             MochiDialogAction(
@@ -420,13 +470,45 @@ fun KeysScreen(
     )
 }
 
+private fun describeSecurityLevel(state: KeyboxSecurityState?): String = when (state) {
+    KeyboxSecurityState.Loading -> tr("Checking")
+    is KeyboxSecurityState.Resolved -> state.level?.label ?: tr("Unrecognized")
+    null -> tr("Unknown")
+}
+
+@Composable
+private fun KeyboxSecurityBadge(state: KeyboxSecurityState?) {
+    val level = (state as? KeyboxSecurityState.Resolved)?.level
+    val scheme = MochiTheme.colorScheme
+    val container = when (level) {
+        KeyboxSecurityLevel.TEE -> scheme.tertiaryContainer
+        KeyboxSecurityLevel.STRONGBOX -> scheme.secondaryContainer
+        null -> scheme.surfaceVariant
+    }
+    val content = when (level) {
+        KeyboxSecurityLevel.TEE -> scheme.onTertiaryContainer
+        KeyboxSecurityLevel.STRONGBOX -> scheme.onSecondaryContainer
+        null -> scheme.onSurfaceVariant
+    }
+    StatusPill(
+        text = when (state) {
+            KeyboxSecurityState.Loading -> tr("Checking")
+            is KeyboxSecurityState.Resolved -> level?.label ?: tr("Unrecognized")
+            null -> tr("Unknown")
+        },
+        containerColor = container,
+        contentColor = content,
+        compact = true,
+    )
+}
+
 private fun subtitleOf(item: KeyboxItem): String {
     val updated = item.updatedAt?.let { tr("{0} update(s)", formatDateTime(it)) } ?: tr("Update time unknown")
     val expires = item.expiresAt?.let { tr("Expires {0}", formatDate(it)) }
     return if (expires != null) "$updated${tr(",")}$expires" else updated
 }
 
-private fun describe(item: KeyboxItem): String {
+private fun describe(item: KeyboxItem, securityState: KeyboxSecurityState? = null): String {
     val greenText = when (item.green) {
         GreenRating.THREE_GREEN -> tr("Yes (source rating 3/3)")
         GreenRating.NOT_THREE -> tr("No ({0})", item.greenDetail ?: tr("Source rating below 3/3"))
@@ -436,6 +518,9 @@ private fun describe(item: KeyboxItem): String {
         appendLine(tr("Source: {0}", item.sourceTitle))
         item.rkpBrand?.let { appendLine(tr("Device source: {0}", it.name)) }
         appendLine(tr("Status: {0}", item.statusLabel))
+        if (item.sourceId == KeyboxRepository.EVOKER_ID) {
+            appendLine(tr("Security level: {0}", describeSecurityLevel(securityState)))
+        }
         appendLine(tr("Triple green: {0}", greenText))
         appendLine(tr("Updated: {0} ({1})", formatDateTime(item.updatedAt), relativeTime(item.updatedAt)))
         appendLine(tr("Expires: {0}", formatDate(item.expiresAt)))

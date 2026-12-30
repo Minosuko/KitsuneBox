@@ -29,6 +29,7 @@ import com.minosuko.kitsunebox.core.KeyboxAutoUpdater
 import com.minosuko.kitsunebox.core.KeyboxInstaller
 import com.minosuko.kitsunebox.core.KeyboxMeta
 import com.minosuko.kitsunebox.core.KeyboxParser
+import com.minosuko.kitsunebox.core.KeyboxSecurityLevel
 import com.minosuko.kitsunebox.core.AppRelease
 import com.minosuko.kitsunebox.core.AppUpdateChecker
 import com.minosuko.kitsunebox.core.ModuleFamily
@@ -84,6 +85,9 @@ import com.minosuko.kitsunebox.data.DownloadCancelledException
 import com.minosuko.kitsunebox.data.Http
 import com.minosuko.kitsunebox.data.InstallPreview
 import com.minosuko.kitsunebox.data.KeyboxItem
+import com.minosuko.kitsunebox.data.KeyboxSecurityRecord
+import com.minosuko.kitsunebox.data.KeyboxSecurityStore
+import com.minosuko.kitsunebox.data.keyboxSecurityFingerprint
 import com.minosuko.kitsunebox.data.GooglePifBuild
 import com.minosuko.kitsunebox.data.KeyboxRepository
 import com.minosuko.kitsunebox.data.PifChannel
@@ -231,6 +235,14 @@ data class AppUpdateUi(
 /** Replacement-target situations that need user confirmation. */
 enum class TargetAlert { CONFLICT, DUAL_ENABLED }
 
+/** Security-level resolution state for keybox list entries; only affects small list badges. */
+sealed interface KeyboxSecurityState {
+    data object Loading : KeyboxSecurityState
+
+    /** Parsing finished; [level] null means the format / field could not be recognized (not a network failure). */
+    data class Resolved(val level: KeyboxSecurityLevel?) : KeyboxSecurityState
+}
+
 /** Developer-options state read through root; null means "not read yet" or "not available". */
 data class DeveloperSettings(
     val enabled: Boolean? = null,
@@ -316,6 +328,8 @@ data class AppState(
     /** Key loading progress: entries fully ready (incl. device-source parsing) / total entries. */
     val keysReady: Int = 0,
     val keysTotal: Int = 0,
+    /** Keybox library list: favoriteKey → security-level state (evoker entries, resolved progressively). */
+    val keyboxSecurity: Map<String, KeyboxSecurityState> = emptyMap(),
     val showArchived: Boolean = false,
     val install: InstallUi? = null,
     val message: String? = null,
@@ -1462,9 +1476,90 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 keysTotal = total,
             )
         }
+        startKeyboxSecurityResolution(finalSources)
+    }
+
+    /**
+     * Completes evoker security levels in the background after the list is revealed: show locally
+     * persisted results first, then download / parse the remaining entries one by one.
+     *
+     * This is deliberately outside the refreshKeys wait chain: a slow network never holds back the
+     * first screen, and a failed lookup only removes that entry's loading badge.
+     */
+    private fun startKeyboxSecurityResolution(sources: List<SourceResult>) {
+        keyboxSecurityJob?.cancel()
+        val items = sources.flatMap { it.items }.filter {
+            it.sourceId == KeyboxRepository.EVOKER_ID && it.downloadUrl != null
+        }
+        if (items.isEmpty()) {
+            _state.update { it.copy(keyboxSecurity = emptyMap()) }
+            return
+        }
+        val app = getApplication<Application>()
+        keyboxSecurityJob = viewModelScope.launch {
+            val stored = withContext(Dispatchers.IO) { KeyboxSecurityStore.load(app) }
+            val fingerprints = items.associate { it.favoriteKey to keyboxSecurityFingerprint(it) }
+            val initial = LinkedHashMap<String, KeyboxSecurityState>()
+            val pending = ArrayList<KeyboxItem>()
+            for (item in items) {
+                val cached = stored[item.favoriteKey]
+                if (cached != null && cached.fingerprint == fingerprints[item.favoriteKey]) {
+                    initial[item.favoriteKey] = KeyboxSecurityState.Resolved(cached.level)
+                } else {
+                    initial[item.favoriteKey] = KeyboxSecurityState.Loading
+                    pending.add(item)
+                }
+            }
+            _state.update { it.copy(keyboxSecurity = initial) }
+            if (pending.isEmpty()) return@launch
+            val gate = Semaphore(KEYBOX_SECURITY_CONCURRENCY)
+            coroutineScope {
+                pending.forEach { item ->
+                    launch {
+                        gate.withPermit {
+                            try {
+                                val url = item.downloadUrl ?: return@withPermit
+                                val bytes = withContext(Dispatchers.IO) { Http.getBytes(url) }
+                                val meta = withContext(Dispatchers.IO) { KeyboxParser.parse(bytes) }
+                                val record = KeyboxSecurityRecord(
+                                    fingerprint = fingerprints[item.favoriteKey] ?: keyboxSecurityFingerprint(item),
+                                    level = meta.securityLevel,
+                                )
+                                withContext(Dispatchers.IO) {
+                                    KeyboxSecurityStore.update(app, item.favoriteKey, record)
+                                }
+                                _state.update {
+                                    it.copy(
+                                        keyboxSecurity = it.keyboxSecurity + (
+                                            item.favoriteKey to KeyboxSecurityState.Resolved(record.level)
+                                            ),
+                                    )
+                                }
+                            } catch (t: CancellationException) {
+                                throw t
+                            } catch (t: Throwable) {
+                                DiagLog.warn(
+                                    "keybox",
+                                    tr("Failed to resolve list security level for {0}: {1}: {2}", item.name, t.javaClass.simpleName, t.message),
+                                )
+                                _state.update {
+                                    if (it.keyboxSecurity[item.favoriteKey] is KeyboxSecurityState.Loading) {
+                                        it.copy(keyboxSecurity = it.keyboxSecurity - item.favoriteKey)
+                                    } else {
+                                        it
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // ---------------------------------------------------------------- keybox auto-update
+
+    private var keyboxSecurityJob: kotlinx.coroutines.Job? = null
 
     /** Refreshes the keybox module's keybox.xml: primary source first, fallback second, RKP first inside the pool. */
     fun runKeyboxAutoUpdate(manual: Boolean = false) {
@@ -3838,6 +3933,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         const val MAX_IMPORT_BYTES = 5 * 1024 * 1024
         /** RKP brand lookup concurrency cap; the sites are small files, but do not spam them. */
         const val BRAND_ENRICH_CONCURRENCY = 6
+        /** Keybox list security-level lookup concurrency cap. */
+        const val KEYBOX_SECURITY_CONCURRENCY = 6
 
         /** File name (inside filesDir) of the user-picked background image. */
         const val BACKGROUND_FILE = "background-custom"

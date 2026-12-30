@@ -51,6 +51,9 @@ data class KeyboxItem(
 ) {
     val usable: Boolean get() = status == KeyboxStatus.USABLE
 
+    /** Stable key for list-side metadata (security level); source + file name, independent of ordering. */
+    val favoriteKey: String get() = "$sourceId:$name"
+
     val statusLabel: String
         get() = when {
             status == KeyboxStatus.REVOKED -> tr("Revoked")

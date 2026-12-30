@@ -1160,7 +1160,6 @@ internal object ViStrings {
         "Loaded {0} / {1}" to "Đã tải {0} / {1}",
         "Loading {0}/{1} keys…" to "Đang tải {0}/{1} khóa…",
         "Non-RKP or certificate extension has no manufacturer" to "Không phải RKP hoặc phần mở rộng chứng chỉ không có nhà sản xuất",
-        "Parsing device sources; keys will appear when all are ready" to "Đang phân tích nguồn thiết bị; khóa sẽ xuất hiện khi tất cả sẵn sàng",
         "Save to memory" to "Lưu vào bộ nhớ",
         "Search file name, brand, SHA-256 or features" to "Tìm kiếm tên tệp, thương hiệu, SHA-256 hoặc đặc điểm",
         "mv/chmod failed: {0}" to "mv/chmod thất bại: {0}",
@@ -1338,5 +1337,12 @@ internal object ViStrings {
         "{0} is enabled, but no running keystore service was detected. Try rebooting." to "{0} đã được bật nhưng không phát hiện dịch vụ keystore đang chạy. Hãy thử khởi động lại.",
         "{0} is taking over the keystore service; {1} is also enabled. Keep only one and reboot." to "{0} đang đảm nhận dịch vụ keystore; {1} cũng đã được bật. Hãy chỉ giữ một và khởi động lại.",
         "{0} running" to "{0} đang chạy",
+        "Clear search and filters" to "Xóa tìm kiếm và bộ lọc",
+        "Failed to resolve list security level for {0}: {1}: {2}" to "Không thể phân tích cấp bảo mật của danh sách cho {0}: {1}: {2}",
+        "No keyboxes match the filters" to "Không có keybox nào khớp bộ lọc",
+        "Security level: {0}" to "Cấp bảo mật: {0}",
+        "Try another keyword or filter" to "Hãy thử từ khóa hoặc bộ lọc khác",
+        "Unrecognized" to "Không nhận dạng được",
+        "Parsing device sources and security levels" to "Đang phân tích nguồn thiết bị và cấp bảo mật",
     )
 }

@@ -1160,7 +1160,6 @@ internal object ZhTwStrings {
         "Loaded {0} / {1}" to "已載入 {0} / {1}",
         "Loading {0}/{1} keys…" to "正在載入 {0}/{1} 個金鑰…",
         "Non-RKP or certificate extension has no manufacturer" to "非 RKP 或憑證擴充無廠商欄位",
-        "Parsing device sources; keys will appear when all are ready" to "正在解析裝置來源；全部就緒後顯示金鑰",
         "Save to memory" to "儲存到記憶體",
         "Search file name, brand, SHA-256 or features" to "搜尋檔名、品牌、SHA-256 或特徵",
         "mv/chmod failed: {0}" to "mv/chmod 失敗：{0}",
@@ -1338,5 +1337,12 @@ internal object ZhTwStrings {
         "{0} is enabled, but no running keystore service was detected. Try rebooting." to "已啟用 {0}，但未偵測到執行中的金鑰服務；可嘗試重新開機。",
         "{0} is taking over the keystore service; {1} is also enabled. Keep only one and reboot." to "{0} 正在接管金鑰服務；{1} 也已啟用，建議只保留一個並重新開機。",
         "{0} running" to "{0} 執行中",
+        "Clear search and filters" to "清除搜尋與篩選",
+        "Failed to resolve list security level for {0}: {1}: {2}" to "解析清單安全等級失敗 {0}：{1}：{2}",
+        "No keyboxes match the filters" to "沒有符合條件的密鑰",
+        "Security level: {0}" to "安全等級：{0}",
+        "Try another keyword or filter" to "換個關鍵字或篩選條件試試",
+        "Unrecognized" to "未識別",
+        "Parsing device sources and security levels" to "正在解析機型來源與安全等級",
     )
 }

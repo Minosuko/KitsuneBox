@@ -25,6 +25,16 @@ data class KeyboxMeta(
     val size: Int,
     /** Manufacturer from the RKP provisioning extension (map[3]); null for non-RKP keyboxes. */
     val rkpManufacturer: String? = null,
+    /**
+     * Security level declared by every leaf certificate's Subject O. TEE / StrongBox only when
+     * every chain's leaf agrees; any missing, unknown or mixed value returns null.
+     */
+    val securityLevel: KeyboxSecurityLevel? = null,
+    /**
+     * Leaf certificate serial in normalized uppercase hex. Used as the stable DeviceID for
+     * display and logs; falls back to the XML `DeviceID` attribute when no leaf serial exists.
+     */
+    val leafSerialNumber: String? = null,
     val error: String? = null,
 ) {
     /** The manufacturer's resolved brand; null when the certificate is not RKP. */
@@ -49,12 +59,16 @@ object KeyboxParser {
     fun parse(bytes: ByteArray): KeyboxMeta {
         val sha = KeyboxMeta.sha256Hex(bytes)
         var keyboxCount = 0
-        var deviceId: String? = null
+        var declaredDeviceId: String? = null
+        var leafSerialNumber: String? = null
         var algorithm: String? = null
         var declaredCerts: Int? = null
         var privateKeys = 0
         var certificates = 0
         val validityCandidates = mutableListOf<CertValidity>()
+        // One leaf certificate per <Key>: collect its Subject O so a mixed TEE / StrongBox keybox
+        // is reported as unknown instead of silently picking the first chain's level.
+        val leafOrganizations = mutableListOf<String?>()
         var sawRootTag = false
         var currentTag: String? = null
         val certificateBuffer = StringBuilder()
@@ -85,7 +99,7 @@ object KeyboxParser {
                             "AndroidAttestation" -> sawRootTag = true
                             "Keybox" -> {
                                 keyboxCount++
-                                if (deviceId == null) deviceId = parser.getAttributeValue(null, "DeviceID")
+                                if (declaredDeviceId == null) declaredDeviceId = parser.getAttributeValue(null, "DeviceID")
                             }
                             "Key" -> {
                                 if (algorithm == null) algorithm = parser.getAttributeValue(null, "algorithm")
@@ -128,6 +142,10 @@ object KeyboxParser {
                             "Key" -> {
                                 val key = currentPrivateKey
                                 val cert = currentCertificate
+                                leafOrganizations += cert?.let(::certificateOrganization)
+                                if (leafSerialNumber == null && cert != null) {
+                                    leafSerialNumber = certificateSerial(cert)
+                                }
                                 if (key != null && cert != null) {
                                     // null = not verifiable (unsupported key type), not a mismatch
                                     when (privateKeyMatchesCertificate(key, cert)) {
@@ -178,6 +196,9 @@ object KeyboxParser {
         // Take the issue/expiry time of the same certificate so the percentage is remaining / that certificate's own lifetime.
         val earliest = validityCandidates.minByOrNull { it.expiresAt }
         val rkpManufacturer = validityCandidates.firstNotNullOfOrNull { it.manufacturer }
+        // DeviceID in keybox.xml is free-form and is sometimes used as a source watermark. Prefer
+        // the leaf certificate serial (normalized uppercase hex) as the stable, neutral identifier.
+        val deviceId = leafSerialNumber ?: declaredDeviceId
         return KeyboxMeta(
             valid = error == null,
             keyboxCount = keyboxCount,
@@ -190,6 +211,8 @@ object KeyboxParser {
             sha256 = sha,
             size = bytes.size,
             rkpManufacturer = rkpManufacturer,
+            securityLevel = keyboxSecurityLevelOf(leafOrganizations),
+            leafSerialNumber = leafSerialNumber,
             error = error,
         )
     }
@@ -360,6 +383,20 @@ object KeyboxParser {
      * and it may also be split by XML line breaks / indentation. Recognising only PEM would make parsing fail, causing "earliest expiry" to
      * occasionally show as unknown, so here whitespace is stripped and the result is base64-decoded, then handed to X509 for parsing; only a failure returns null.
      */
+    /** Normalizes a leaf certificate serial into uppercase hex with an even number of digits. */
+    internal fun formatLeafSerial(serial: java.math.BigInteger): String {
+        val hex = serial.toString(16).uppercase(Locale.US)
+        return if (hex.length % 2 == 0) hex else "0$hex"
+    }
+
+    /** Reads the certificate serial as a normalized hex string; null when the PEM cannot be parsed. */
+    private fun certificateSerial(pem: String): String? = runCatching {
+        val body = pemBody(pem, "CERTIFICATE") ?: return null
+        val certificate = CertificateFactory.getInstance("X.509")
+            .generateCertificate(ByteArrayInputStream(body)) as X509Certificate
+        formatLeafSerial(certificate.serialNumber)
+    }.getOrNull()
+
     private fun parseCertificate(pem: String): CertValidity? = try {
         val compact = pem.filterNot { it.isWhitespace() }
         val body = if (compact.contains("BEGINCERTIFICATE")) {

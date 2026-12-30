@@ -1186,7 +1186,6 @@ internal object EnStrings {
         "Loaded {0} / {1}" to "Loaded {0} / {1}",
         "Loading {0}/{1} keys…" to "Loading {0}/{1} keys…",
         "Non-RKP or certificate extension has no manufacturer" to "Non-RKP or certificate extension has no manufacturer",
-        "Parsing device sources; keys will appear when all are ready" to "Parsing device sources; keys will appear when all are ready",
         "Save to memory" to "Save to memory",
         "Search file name, brand, SHA-256 or features" to "Search file name, brand, SHA-256 or features",
         "mv/chmod failed: {0}" to "mv/chmod failed: {0}",
@@ -1340,5 +1339,12 @@ internal object EnStrings {
         "{0} is enabled, but no running keystore service was detected. Try rebooting." to "{0} is enabled, but no running keystore service was detected. Try rebooting.",
         "{0} is taking over the keystore service; {1} is also enabled. Keep only one and reboot." to "{0} is taking over the keystore service; {1} is also enabled. Keep only one and reboot.",
         "{0} running" to "{0} running",
+        "Clear search and filters" to "Clear search and filters",
+        "Failed to resolve list security level for {0}: {1}: {2}" to "Failed to resolve list security level for {0}: {1}: {2}",
+        "No keyboxes match the filters" to "No keyboxes match the filters",
+        "Security level: {0}" to "Security level: {0}",
+        "Try another keyword or filter" to "Try another keyword or filter",
+        "Unrecognized" to "Unrecognized",
+        "Parsing device sources and security levels" to "Parsing device sources and security levels",
     )
 }

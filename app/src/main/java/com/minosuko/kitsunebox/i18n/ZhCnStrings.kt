@@ -1157,7 +1157,6 @@ internal object ZhCnStrings {
         "Loaded {0} / {1}" to "已加载 {0} / {1}",
         "Loading {0}/{1} keys…" to "正在加载 {0}/{1} 个密钥…",
         "Non-RKP or certificate extension has no manufacturer" to "非 RKP 或证书扩展无厂商字段",
-        "Parsing device sources; keys will appear when all are ready" to "正在解析设备来源；全部就绪后显示密钥",
         "Save to memory" to "保存到内存",
         "Search file name, brand, SHA-256 or features" to "搜索文件名、品牌、SHA-256 或特征",
         "mv/chmod failed: {0}" to "mv/chmod 失败：{0}",
@@ -1335,5 +1334,12 @@ internal object ZhCnStrings {
         "{0} is enabled, but no running keystore service was detected. Try rebooting." to "已启用 {0}，但未检测到运行中的密钥服务；可尝试重启设备。",
         "{0} is taking over the keystore service; {1} is also enabled. Keep only one and reboot." to "{0} 正在接管密钥服务；{1} 也已启用，建议只保留一个并重启。",
         "{0} running" to "{0} 运行中",
+        "Clear search and filters" to "清除搜索与筛选",
+        "Failed to resolve list security level for {0}: {1}: {2}" to "解析列表安全等级失败 {0}：{1}：{2}",
+        "No keyboxes match the filters" to "没有符合条件的密钥",
+        "Security level: {0}" to "安全等级：{0}",
+        "Try another keyword or filter" to "换个关键词或筛选条件试试",
+        "Unrecognized" to "未识别",
+        "Parsing device sources and security levels" to "正在解析机型来源与安全等级",
     )
 }
