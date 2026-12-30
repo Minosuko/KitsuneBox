@@ -85,6 +85,9 @@ object ModuleUpdateChecker {
               [ -f "${'$'}f" ] || continue
               echo "PROP_START|${'$'}f"
               cat "${'$'}f"
+              # Some module.prop files have no trailing newline; without this the next marker would be
+              # glued onto the last prop line and could even leak into the displayed module name.
+              echo ""
               if [ -f "${'$'}{f%/*}/disable" ]; then echo "PROP_DISABLED|1"; else echo "PROP_DISABLED|0"; fi
               if [ -f "${'$'}{f%/*}/remove" ]; then echo "PROP_REMOVE|1"; else echo "PROP_REMOVE|0"; fi
               if [ -f "${'$'}{f%/*}/action.sh" ]; then echo "PROP_ACTION|${'$'}{f%/*}/action.sh"
@@ -106,6 +109,19 @@ object ModuleUpdateChecker {
         )
         if (!result.ok) return emptyList<InstalledModule>() to tr("Failed to read the module directory: {0}", result.brief())
 
+        val modules = parseModules(result.out)
+        DiagLog.info("update", tr("Scanned {0} modules", modules.size))
+        return modules.distinctBy { it.id } to null
+    }
+
+    /**
+     * Pure parser for the module scan output, so marker handling can be unit-tested without Root.
+     *
+     * Marker lines are expected on their own lines. Some older module.prop files lack a trailing
+     * newline, so the next marker could be glued onto the last prop line; [splitGluedPropMarkers]
+     * splits those back apart so no raw marker ever reaches the UI.
+     */
+    internal fun parseModules(body: String): List<InstalledModule> {
         val modules = mutableListOf<InstalledModule>()
         var currentPath: String? = null
         var disabled = false
@@ -116,84 +132,112 @@ object ModuleUpdateChecker {
         var actionPath: String? = null
         var pendingRemove = false
         val props = mutableMapOf<String, String>()
-        for (line in result.out.lineSequence()) {
-            when {
-                line.startsWith("PROP_START|") -> {
-                    currentPath = line.substringAfter("PROP_START|")
-                    disabled = false
-                    hasWebUi = false
-                    webUiDir = null
-                    bannerPath = null
-                    bannerRevision = null
-                    actionPath = null
-                    pendingRemove = false
-                    props.clear()
-                }
 
-                line.startsWith("PROP_DISABLED|") -> {
-                    disabled = line.substringAfter("PROP_DISABLED|") == "1"
-                }
-
-                line.startsWith("PROP_REMOVE|") -> {
-                    pendingRemove = line.substringAfter("PROP_REMOVE|") == "1"
-                }
-
-                line.startsWith("PROP_ACTION|") -> {
-                    actionPath = line.substringAfter("PROP_ACTION|").trim().ifBlank { null }
-                }
-
-                line.startsWith("PROP_WEBUI|") -> {
-                    hasWebUi = line.substringAfter("PROP_WEBUI|") == "1"
-                }
-
-                line.startsWith("PROP_WEBUI_DIR|") -> {
-                    webUiDir = line.substringAfter("PROP_WEBUI_DIR|").trim().ifBlank { null }
-                }
-
-                line.startsWith("PROP_BANNER|") -> {
-                    bannerPath = line.substringAfter("PROP_BANNER|").trim().ifBlank { null }
-                }
-
-                line.startsWith("PROP_BANNER_REV|") -> {
-                    bannerRevision = line.substringAfter("PROP_BANNER_REV|").trim().ifBlank { null }
-                }
-
-                line == "PROP_END" -> {
-                    val id = props["id"].orEmpty().ifBlank {
-                        currentPath?.substringBeforeLast('/')?.substringAfterLast('/').orEmpty()
+        for (rawLine in body.lineSequence()) {
+            for (line in splitGluedPropMarkers(rawLine)) {
+                when {
+                    line.startsWith("PROP_START|") -> {
+                        currentPath = line.substringAfter("PROP_START|")
+                        disabled = false
+                        hasWebUi = false
+                        webUiDir = null
+                        bannerPath = null
+                        bannerRevision = null
+                        actionPath = null
+                        pendingRemove = false
+                        props.clear()
                     }
-                    if (id.isNotBlank()) {
-                        modules += InstalledModule(
-                            id = id,
-                            name = props["name"].orEmpty().ifBlank { id },
-                            version = props["version"]?.trim(),
-                            versionCode = props["versionCode"]?.trim()?.toLongOrNull(),
-                            author = props["author"]?.trim()?.takeIf { it.isNotBlank() },
-                            description = props["description"]?.trim()?.takeIf { it.isNotBlank() },
-                            updateJson = props["updateJson"]?.trim()?.takeIf { it.startsWith("http") },
-                            propPath = currentPath.orEmpty(),
-                            enabled = !disabled,
-                            hasWebUi = hasWebUi,
-                            webUiDir = webUiDir,
-                            bannerPath = bannerPath,
-                            bannerRevision = bannerRevision,
-                            hasAction = actionPath != null,
-                            actionPath = actionPath,
-                            pendingRemove = pendingRemove,
-                        )
-                    }
-                    currentPath = null
-                    props.clear()
-                }
 
-                currentPath != null -> {
-                    val idx = line.indexOf('=')
-                    if (idx > 0) props[line.substring(0, idx).trim()] = line.substring(idx + 1).trim()
+                    line.startsWith("PROP_DISABLED|") -> {
+                        disabled = line.substringAfter("PROP_DISABLED|") == "1"
+                    }
+
+                    line.startsWith("PROP_REMOVE|") -> {
+                        pendingRemove = line.substringAfter("PROP_REMOVE|") == "1"
+                    }
+
+                    line.startsWith("PROP_ACTION|") -> {
+                        actionPath = line.substringAfter("PROP_ACTION|").trim().ifBlank { null }
+                    }
+
+                    line.startsWith("PROP_WEBUI|") -> {
+                        hasWebUi = line.substringAfter("PROP_WEBUI|") == "1"
+                    }
+
+                    line.startsWith("PROP_WEBUI_DIR|") -> {
+                        webUiDir = line.substringAfter("PROP_WEBUI_DIR|").trim().ifBlank { null }
+                    }
+
+                    line.startsWith("PROP_BANNER|") -> {
+                        bannerPath = line.substringAfter("PROP_BANNER|").trim().ifBlank { null }
+                    }
+
+                    line.startsWith("PROP_BANNER_REV|") -> {
+                        bannerRevision = line.substringAfter("PROP_BANNER_REV|").trim().ifBlank { null }
+                    }
+
+                    line == "PROP_END" -> {
+                        val id = props["id"].orEmpty().ifBlank {
+                            currentPath?.substringBeforeLast('/')?.substringAfterLast('/').orEmpty()
+                        }
+                        if (id.isNotBlank()) {
+                            modules += InstalledModule(
+                                id = id,
+                                name = props["name"].orEmpty().ifBlank { id },
+                                version = props["version"]?.trim(),
+                                versionCode = props["versionCode"]?.trim()?.toLongOrNull(),
+                                author = props["author"]?.trim()?.takeIf { it.isNotBlank() },
+                                description = props["description"]?.trim()?.takeIf { it.isNotBlank() },
+                                updateJson = props["updateJson"]?.trim()?.takeIf { it.startsWith("http") },
+                                propPath = currentPath.orEmpty(),
+                                enabled = !disabled,
+                                hasWebUi = hasWebUi,
+                                webUiDir = webUiDir,
+                                bannerPath = bannerPath,
+                                bannerRevision = bannerRevision,
+                                hasAction = actionPath != null,
+                                actionPath = actionPath,
+                                pendingRemove = pendingRemove,
+                            )
+                        }
+                        currentPath = null
+                        props.clear()
+                    }
+
+                    currentPath != null -> {
+                        val idx = line.indexOf('=')
+                        if (idx > 0) props[line.substring(0, idx).trim()] = line.substring(idx + 1).trim()
+                    }
                 }
             }
         }
-        DiagLog.info("update", tr("Scanned {0} modules", modules.size))
-        return modules.distinctBy { it.id } to null
+        return modules
+    }
+
+    private val PROP_MARKER_PREFIXES = listOf(
+        "PROP_DISABLED|",
+        "PROP_REMOVE|",
+        "PROP_ACTION|",
+        "PROP_WEBUI_DIR|",
+        "PROP_WEBUI|",
+        "PROP_BANNER_REV|",
+        "PROP_BANNER|",
+    )
+
+    /**
+     * Splits a prop line that got a scan marker glued onto it (module.prop without a trailing
+     * newline). Marker lines that already start on their own are returned unchanged.
+     */
+    internal fun splitGluedPropMarkers(line: String): List<String> {
+        if (line.startsWith("PROP_")) return listOf(line)
+        val first = PROP_MARKER_PREFIXES
+            .map { line.indexOf(it) }
+            .filter { it > 0 }
+            .minOrNull()
+            ?: return listOf(line)
+        val head = line.substring(0, first).trimEnd()
+        val tail = line.substring(first)
+        return listOf(head) + splitGluedPropMarkers(tail)
     }
 
     /**
