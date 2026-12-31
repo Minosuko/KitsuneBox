@@ -1081,7 +1081,7 @@ private fun titleFor(route: String): String = when (route) {
     RouteLanguage -> tr("Language")
     RouteTheme -> tr("Theme")
     RouteCleanup -> tr("Cleanup")
-    RouteRkp -> tr("Keybox self-sign (experimental)")
+    RouteRkp -> tr("RKP")
     RouteKeyboxUpdate -> tr("Keybox update")
     RoutePifFingerprint -> tr("Fingerprint")
     RouteBuiltInRepo -> tr("Built-in repo")

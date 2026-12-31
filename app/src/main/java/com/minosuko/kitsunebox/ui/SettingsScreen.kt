@@ -120,7 +120,7 @@ fun SettingsScreen(
             }
             row(key = "rkp") {
                 MochiListRow(
-                    title = tr("Keybox self-sign (experimental)"),
+                    title = tr("RKP"),
                     leading = { MochiLucideIcon("file-key") },
                     chevron = true,
                     onClick = onOpenRkp,

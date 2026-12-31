@@ -27,6 +27,7 @@ import com.minosuko.kitsunebox.core.listDexoptApps
 import com.minosuko.kitsunebox.core.InstallResult
 import com.minosuko.kitsunebox.core.KeyboxAutoUpdater
 import com.minosuko.kitsunebox.core.KeyboxInstaller
+import com.minosuko.kitsunebox.core.KeyboxUpdateScheduler
 import com.minosuko.kitsunebox.core.KeyboxMeta
 import com.minosuko.kitsunebox.core.KeyboxParser
 import com.minosuko.kitsunebox.core.KeyboxSecurityLevel
@@ -48,10 +49,16 @@ import com.minosuko.kitsunebox.core.ModuleUpdateItem
 import com.minosuko.kitsunebox.core.RevocationStore
 import com.minosuko.kitsunebox.core.RkpBrand
 import com.minosuko.kitsunebox.core.RkpBrandCatalog
+import com.minosuko.kitsunebox.core.RkpCdiResult
+import com.minosuko.kitsunebox.core.RkpCdiSign
+import com.minosuko.kitsunebox.core.RkpCdiUi
+import com.minosuko.kitsunebox.core.RkpInstallResult
+import com.minosuko.kitsunebox.core.RkpInstallUi
 import com.minosuko.kitsunebox.core.RkpProtocol
 import com.minosuko.kitsunebox.core.RkpRunResult
 import com.minosuko.kitsunebox.core.RkpSelfSign
 import com.minosuko.kitsunebox.core.RkpUi
+import com.minosuko.kitsunebox.data.RkpSeedStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
@@ -90,6 +97,7 @@ import com.minosuko.kitsunebox.data.KeyboxSecurityStore
 import com.minosuko.kitsunebox.data.keyboxSecurityFingerprint
 import com.minosuko.kitsunebox.data.GooglePifBuild
 import com.minosuko.kitsunebox.data.KeyboxRepository
+import com.minosuko.kitsunebox.data.KeyboxUpdateStore
 import com.minosuko.kitsunebox.data.PifChannel
 import com.minosuko.kitsunebox.data.PifGoogle
 import com.minosuko.kitsunebox.data.PifGoogleCache
@@ -253,6 +261,7 @@ data class DeveloperSettings(
 /** State of the keybox auto-update runner (Settings → Keybox update). */
 data class KeyboxUpdateUi(
     val running: Boolean = false,
+    val lastAttemptAt: Long = 0L,
     val lastOk: Boolean? = null,
     val lastResult: String? = null,
 )
@@ -362,6 +371,8 @@ data class AppState(
     val dexopt: DexoptUi = DexoptUi(),
     /** Device RKP keybox self-signing (experimental). */
     val rkp: RkpUi = RkpUi(),
+    /** CDI_Leaf seed signer backed by the bundled Duck ToolBox RKP profile flow. */
+    val rkpCdi: RkpCdiUi = RkpCdiUi(),
     /** In-app self-update (checked against this project's GitHub releases). */
     val appUpdate: AppUpdateUi = AppUpdateUi(),
     /** Newer release found by the cold-start automatic check; cleared after the global dialog is dismissed. */
@@ -391,6 +402,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val MIN_ATTEST_SPIN_MS = 800L
 
     private val settingsStore = SettingsStore(application)
+    private val rkpSeedStore = RkpSeedStore(application)
 
     private val _settings = MutableStateFlow(settingsStore.load())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
@@ -400,6 +412,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             showArchived = _settings.value.showArchivedByDefault,
             pif = PifUi(google = PifGoogleUi(customSelected = _settings.value.pifCustomSelected)),
             rkp = RkpUi(autoOverwrite = _settings.value.rkpAutoOverwrite),
+            rkpCdi = RkpCdiUi(seedSaved = rkpSeedStore.hasSeed()),
+            keyboxUpdate = KeyboxUpdateStore.status.value.let {
+                KeyboxUpdateUi(
+                    lastAttemptAt = it.lastAttemptAt,
+                    lastOk = it.lastOk,
+                    lastResult = it.lastResult,
+                )
+            },
         ),
     )
     val state: StateFlow<AppState> = _state.asStateFlow()
@@ -438,6 +458,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     _state.update { it.copy(dexopt = it.dexopt.copy(reports = reports)) }
                 }
                 wasRunning = runtime.running
+            }
+        }
+        // Mirror background keybox-update results recorded by the JobService.
+        viewModelScope.launch {
+            KeyboxUpdateStore.status.collect { status ->
+                _state.update {
+                    it.copy(
+                        keyboxUpdate = it.keyboxUpdate.copy(
+                            lastAttemptAt = status.lastAttemptAt,
+                            lastOk = status.lastOk,
+                            lastResult = status.lastResult,
+                        ),
+                    )
+                }
             }
         }
     }
@@ -1593,23 +1627,35 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _state.update { it.copy(keyboxUpdate = it.keyboxUpdate.copy(running = true)) }
             val outcome = try {
-                KeyboxAutoUpdater.run(target, primary, fallback)
+                KeyboxAutoUpdater.run(getApplication(), target, primary, fallback)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (t: Throwable) {
                 KeyboxAutoUpdater.Outcome(false, tr("Keybox update failed: {0}", t.message ?: t.javaClass.simpleName))
             }
-            updateSettings { it.copy(keyboxAutoUpdatedAt = System.currentTimeMillis()) }
+            recordKeyboxUpdate(outcome.ok, outcome.message)
             DiagLog.info("keybox-update", outcome.message)
             _state.update {
                 it.copy(
-                    keyboxUpdate = it.keyboxUpdate.copy(
-                        running = false,
-                        lastOk = outcome.ok,
-                        lastResult = outcome.message,
-                    ),
+                    keyboxUpdate = it.keyboxUpdate.copy(running = false),
                     message = outcome.message,
                 )
             }
             if (outcome.ok) loadCurrentKeybox(target)
+        }
+    }
+
+    /** Persists a keybox update result and mirrors it into the in-memory screen state. */
+    private fun recordKeyboxUpdate(ok: Boolean, message: String, at: Long = System.currentTimeMillis()) {
+        KeyboxUpdateStore.record(getApplication(), at, ok, message)
+        _state.update {
+            it.copy(
+                keyboxUpdate = it.keyboxUpdate.copy(
+                    lastAttemptAt = at,
+                    lastOk = ok,
+                    lastResult = message,
+                ),
+            )
         }
     }
 
@@ -1626,7 +1672,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val now = System.currentTimeMillis()
         val expiry = _state.value.currentMeta?.earliestExpiry
         val expired = expiry != null && expiry <= now + EXPIRY_REFRESH_MARGIN_MS
-        val age = now - settings.keyboxAutoUpdatedAt
+        val age = now - _state.value.keyboxUpdate.lastAttemptAt
         if (!expired && age < KeyboxAutoUpdater.TTL_MS) return
         runKeyboxAutoUpdate(manual = false)
     }
@@ -1920,6 +1966,140 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 _state.update { it.copy(message = tr("Save failed: {0}", t.message ?: tr("Unknown error"))) }
             }
         }
+    }
+
+    /** Saves the keybox produced by the CDI_Leaf signer into the public Download directory. */
+    fun saveRkpCdiKeyboxToDownloads() {
+        val result = _state.value.rkpCdi.result
+        val xml = result?.keyboxXml
+        if (result?.success != true || xml.isNullOrBlank()) {
+            _state.update { it.copy(message = tr("No exportable keybox")) }
+            return
+        }
+        val bytes = xml.toByteArray(Charsets.UTF_8)
+        viewModelScope.launch {
+            val stamp = com.minosuko.kitsunebox.ui.fileStampSeconds()
+            val outcome = withContext(Dispatchers.IO) {
+                writeXmlToDownloads(bytes) { resolver -> uniqueDownloadName(resolver, "rkp-cdi-keybox-$stamp") }
+            }
+            outcome.onSuccess { name ->
+                DiagLog.info("cdi-signer", tr("Keybox exported to Download/{0} ({1}B)", name, bytes.size))
+                _state.update { it.copy(message = tr("Saved to Download/{0}", name)) }
+            }.onFailure { t ->
+                DiagLog.warn("cdi-signer", tr("Export to Download failed: {0}", t.message))
+                _state.update { it.copy(message = tr("Save failed: {0}", t.message ?: tr("Unknown error"))) }
+            }
+        }
+    }
+
+    /** Installs the keybox produced by the device RKP signer to the current target. */
+    fun installRkpKeybox() = installSavedRkpKeybox(cdi = false)
+
+    /** Installs the keybox produced by the CDI_Leaf seed signer to the current target. */
+    fun installRkpCdiKeybox() = installSavedRkpKeybox(cdi = true)
+
+    /**
+     * Installs the saved keybox from a signer result to the current target. Goes through the same
+     * backup-first installer as Keybox update and records the outcome there.
+     */
+    private fun installSavedRkpKeybox(cdi: Boolean) {
+        if (_state.value.rkp.installProgress.running || _state.value.rkpCdi.installProgress.running) return
+        if (_state.value.rkp.running || _state.value.rkpCdi.running) return
+        val xml = if (cdi) {
+            _state.value.rkpCdi.result?.takeIf { it.success }?.keyboxXml
+        } else {
+            _state.value.rkp.result?.takeIf { it.success }?.keyboxXml
+        }
+        if (xml.isNullOrBlank()) {
+            _state.update { it.copy(message = tr("No exportable keybox")) }
+            return
+        }
+        val target = _state.value.targetPath
+        if (target.isNullOrBlank()) {
+            _state.update { it.copy(message = tr("No target selected; choose a keybox target first")) }
+            return
+        }
+        viewModelScope.launch {
+            updateRkpInstallProgress(cdi, running = true, phase = tr("Preparing to write"), fraction = 0.02f)
+            val installed = try {
+                KeyboxInstaller.install(target, xml.toByteArray(Charsets.UTF_8)) { progress ->
+                    updateRkpInstallProgress(
+                        cdi,
+                        running = true,
+                        phase = progress.phase,
+                        fraction = 0.05f + progress.fraction * 0.85f,
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                updateRkpInstallProgress(cdi, running = false, phase = "", fraction = 1f)
+                throw cancelled
+            } catch (t: Throwable) {
+                val errorMessage = tr("Keybox update failed: {0}", t.message ?: t.javaClass.simpleName)
+                recordKeyboxUpdate(false, errorMessage)
+                _state.update { it.copy(message = errorMessage) }
+                updateRkpInstallProgress(cdi, running = false, phase = errorMessage, fraction = 1f)
+                return@launch
+            }
+            updateRkpInstallProgress(
+                cdi,
+                running = false,
+                phase = if (installed.success) tr("Done") else installed.title,
+                fraction = 1f,
+            )
+            val rkpInstall = RkpInstallResult(
+                success = installed.success,
+                title = installed.title,
+                detail = installed.detail,
+                target = installed.target,
+                backupPath = installed.backupPath,
+            )
+            sendRkpInstallToKeyboxUpdate(installed = rkpInstall, cdi = cdi)
+            DiagLog.info(
+                if (cdi) "cdi-signer" else "rkp",
+                "install saved keybox ${if (installed.success) "ok" else "failed"} target=${installed.target}" +
+                    " backup=${installed.backupPath ?: "-"}",
+            )
+            _state.update { current ->
+                val updatedRkp = if (cdi) {
+                    current.rkp
+                } else {
+                    current.rkp.copy(result = current.rkp.result?.copy(install = rkpInstall))
+                }
+                val updatedCdi = if (cdi) {
+                    current.rkpCdi.copy(result = current.rkpCdi.result?.copy(install = rkpInstall))
+                } else {
+                    current.rkpCdi
+                }
+                current.copy(
+                    rkp = updatedRkp,
+                    rkpCdi = updatedCdi,
+                    message = if (installed.success) tr("Keybox written to {0}", target) else installed.title,
+                )
+            }
+            if (installed.success) loadCurrentKeybox(installed.target.ifBlank { target })
+        }
+    }
+
+    private fun updateRkpInstallProgress(cdi: Boolean, running: Boolean, phase: String, fraction: Float) {
+        val progress = RkpInstallUi(running = running, phase = phase, fraction = fraction)
+        _state.update { current ->
+            if (cdi) {
+                current.copy(rkpCdi = current.rkpCdi.copy(installProgress = progress))
+            } else {
+                current.copy(rkp = current.rkp.copy(installProgress = progress))
+            }
+        }
+    }
+
+    /** Records a signer install in the Keybox update status and timestamp. */
+    private fun sendRkpInstallToKeyboxUpdate(installed: RkpInstallResult?, cdi: Boolean) {
+        if (installed == null) return
+        val updateMessage = if (installed.success) {
+            if (cdi) tr("Keybox updated: CDI_Leaf seed") else tr("Keybox updated: device RKP")
+        } else {
+            tr("Keybox update failed: {0}", installed.detail)
+        }
+        recordKeyboxUpdate(installed.success, updateMessage)
     }
 
     /** Stage B: only after user confirmation is anything written to disk; still goes through KeyboxInstaller's backup -> write -> verify -> rollback. */
@@ -3699,7 +3879,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setDarkMode(mode: DarkMode) = updateSettings { it.copy(darkMode = mode) }
     fun setAmoledDark(enabled: Boolean) = updateSettings { it.copy(amoledDark = enabled) }
 
-    fun setKeyboxAutoUpdate(enabled: Boolean) = updateSettings { it.copy(keyboxAutoUpdate = enabled) }
+    fun setKeyboxAutoUpdate(enabled: Boolean) {
+        updateSettings { it.copy(keyboxAutoUpdate = enabled) }
+        val app = getApplication<Application>()
+        if (enabled) KeyboxUpdateScheduler.enable(app) else KeyboxUpdateScheduler.cancel(app)
+    }
 
     /** Selects the primary keybox source; if it equals the fallback the two swap automatically. */
     fun setKeyboxPrimarySource(id: String) = updateSettings {
@@ -3744,13 +3928,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setReduceMotion(enabled: Boolean) = updateSettings { it.copy(reduceMotion = enabled) }
     fun setScrollBlur(enabled: Boolean) = updateSettings { it.copy(scrollBlur = enabled) }
 
+    private fun rkpBusy(): Boolean {
+        val current = _state.value
+        return current.rkp.running || current.rkpCdi.running ||
+            current.rkp.installProgress.running || current.rkpCdi.installProgress.running
+    }
+
     fun setRkpProtocol(protocol: RkpProtocol) {
-        if (_state.value.rkp.running) return
+        if (rkpBusy()) return
         _state.update { it.copy(rkp = it.rkp.copy(protocol = protocol)) }
     }
 
     fun setRkpAutoOverwrite(enabled: Boolean) {
-        if (_state.value.rkp.running) return
+        if (rkpBusy()) return
         updateSettings { it.copy(rkpAutoOverwrite = enabled) }
         _state.update { it.copy(rkp = it.rkp.copy(autoOverwrite = enabled)) }
     }
@@ -3761,7 +3951,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * through the normal backup / verification / rollback install flow.
      */
     fun runRkpSelfSign() {
-        if (_state.value.rkp.running) return
+        if (rkpBusy()) return
         val protocol = _state.value.rkp.protocol
         val auto = _settings.value.rkpAutoOverwrite
         _state.update {
@@ -3820,6 +4010,134 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     result.keyboxXml != null,
                 ),
             )
+            result.install?.let { sendRkpInstallToKeyboxUpdate(it, cdi = false) }
+            val installedTarget = result.install?.target ?: _state.value.targetPath
+            if (result.install?.success == true && installedTarget != null) {
+                runCatching { loadCurrentKeybox(installedTarget) }
+            }
+        }
+    }
+
+    /** Validates and stores a CDI_Leaf seed encrypted with Android Keystore. */
+    fun saveRkpSeed(input: String): Boolean {
+        if (rkpBusy()) return false
+        val seedHex = RkpCdiSign.normalizeSeed(input)
+        if (seedHex == null) {
+            _state.update {
+                it.copy(message = tr("Invalid CDI_Leaf seed: enter 32 bytes as 64 hex characters or base64"))
+            }
+            return false
+        }
+        return try {
+            rkpSeedStore.saveSeed(seedHex)
+            _state.update {
+                it.copy(
+                    rkpCdi = it.rkpCdi.copy(seedSaved = true, result = null, log = ""),
+                    message = tr("CDI_Leaf seed saved (encrypted)"),
+                )
+            }
+            true
+        } catch (t: Throwable) {
+            DiagLog.warn("cdi-signer", tr("Failed to save CDI_Leaf seed: {0}", t.javaClass.simpleName))
+            _state.update {
+                it.copy(message = tr("Failed to save CDI_Leaf seed: {0}", t.message ?: t.javaClass.simpleName))
+            }
+            false
+        }
+    }
+
+    fun clearRkpSeed() {
+        if (rkpBusy()) return
+        rkpSeedStore.clear()
+        _state.update {
+            it.copy(
+                rkpCdi = it.rkpCdi.copy(seedSaved = false, result = null, log = ""),
+                message = tr("Saved CDI_Leaf seed cleared"),
+            )
+        }
+    }
+
+    /**
+     * Runs the CDI_Leaf seed signer with the encrypted saved seed. The seed is decrypted only for
+     * the duration of the signing run; only metadata is written to diagnostics.
+     */
+    fun runRkpCdiSign() {
+        if (rkpBusy()) return
+        val auto = _settings.value.rkpAutoOverwrite
+        _state.update {
+            it.copy(rkpCdi = it.rkpCdi.copy(running = true, result = null, log = ""))
+        }
+        viewModelScope.launch {
+            val seedHex = try {
+                withContext(Dispatchers.IO) { rkpSeedStore.loadSeed() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (t: Throwable) {
+                null
+            }
+            if (seedHex.isNullOrBlank()) {
+                val hasSaved = _state.value.rkpCdi.seedSaved
+                _state.update {
+                    it.copy(
+                        rkpCdi = it.rkpCdi.copy(running = false, seedSaved = false),
+                        message = if (hasSaved) {
+                            tr("Saved CDI_Leaf seed could not be decrypted; clear it and save it again")
+                        } else {
+                            tr("Save a CDI_Leaf seed before signing")
+                        },
+                    )
+                }
+                return@launch
+            }
+            val result = try {
+                RkpCdiSign.sign(
+                    context = getApplication(),
+                    seedInput = seedHex,
+                    autoOverwrite = auto,
+                    installTarget = _state.value.targetPath,
+                    onLog = { text ->
+                        _state.update { current ->
+                            if (current.rkpCdi.running) {
+                                current.copy(rkpCdi = current.rkpCdi.copy(log = text))
+                            } else {
+                                current
+                            }
+                        }
+                    },
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (t: Throwable) {
+                val liveLog = _state.value.rkpCdi.log
+                val errorLine = "unexpected error: ${t.javaClass.simpleName}"
+                RkpCdiResult(
+                    success = false,
+                    error = tr("CDI_Leaf signing threw an exception: {0}", t.javaClass.simpleName),
+                    errorCode = "unexpected_error",
+                    log = if (liveLog.isBlank()) errorLine else "$liveLog\n$errorLine",
+                )
+            }
+            _state.update {
+                it.copy(
+                    rkpCdi = it.rkpCdi.copy(
+                        running = false,
+                        seedSaved = true,
+                        result = result,
+                        log = result.log,
+                    ),
+                )
+            }
+            DiagLog.info(
+                "cdi-signer",
+                tr(
+                    "CDI_Leaf signer run finished: success={0} errorCode={1} install={2} generated={3}",
+                    result.success,
+                    result.errorCode ?: "-",
+                    result.install?.success?.toString() ?: "-",
+                    result.keyboxXml != null,
+                ),
+            )
+            result.install?.let { sendRkpInstallToKeyboxUpdate(it, cdi = true) }
             val installedTarget = result.install?.target ?: _state.value.targetPath
             if (result.install?.success == true && installedTarget != null) {
                 runCatching { loadCurrentKeybox(installedTarget) }

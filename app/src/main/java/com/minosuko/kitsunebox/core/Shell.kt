@@ -47,6 +47,58 @@ object Shell {
     ): ShellResult = exec(arrayOf("su", "-c", script), timeoutMs, sensitive)
 
     /**
+     * Runs [script] as root and feeds [input] to its stdin. Used for profile JSON that contains
+     * secret key material without ever placing that material in a command-line argument.
+     */
+    suspend fun suStdin(
+        script: String,
+        input: ByteArray,
+        timeoutMs: Long = DEFAULT_TIMEOUT_MS,
+        sensitive: Boolean = false,
+    ): ShellResult = withContext(Dispatchers.IO) {
+        val started = System.currentTimeMillis()
+        val result = try {
+            val process = ProcessBuilder("su", "-c", script).start()
+            val outStream = Drainer(process.inputStream)
+            val errStream = Drainer(process.errorStream)
+            outStream.start()
+            errStream.start()
+            runCatching {
+                process.outputStream.use { stream ->
+                    stream.write(input)
+                    stream.flush()
+                }
+            }
+            val finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
+            if (!finished) {
+                process.destroy()
+                if (!process.waitFor(2, TimeUnit.SECONDS)) process.destroyForcibly()
+            }
+            outStream.join(2_000)
+            errStream.join(2_000)
+            ShellResult(
+                code = if (finished) process.exitValue() else -1,
+                out = outStream.text(),
+                err = errStream.text(),
+                timedOut = !finished,
+                truncated = outStream.truncated || errStream.truncated,
+            )
+        } catch (t: Throwable) {
+            ShellResult(code = -2, out = "", err = "${t.javaClass.simpleName}: ${t.message}")
+        }
+        val summary = if (sensitive) {
+            "su (stdin, sensitive) -> exit=${result.code}" +
+                (if (result.timedOut) " (timeout)" else "") +
+                " | in=${input.size}B out=${result.out.length}B err=${result.err.length}B" +
+                " (${System.currentTimeMillis() - started}ms)"
+        } else {
+            "su (stdin) -> ${result.brief()} (${System.currentTimeMillis() - started}ms)"
+        }
+        if (result.ok) DiagLog.info("shell", summary) else DiagLog.error("shell", summary)
+        result
+    }
+
+    /**
      * Runs [script] as root and streams each line of combined stdout to [onLine] as it is produced,
      * so install logs can be shown live (Magisk / KernelSU / APatch style). Returns the final result.
      */

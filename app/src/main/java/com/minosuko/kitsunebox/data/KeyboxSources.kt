@@ -33,15 +33,19 @@ object KeyboxRepository {
     const val KOWX712_ID = "kowx712"
     /** Pseudo source: prefer RKP-rooted keyboxes from any repository that tags them. */
     const val RKP_ID = "rkp"
+    /** Local CDI_Leaf seed signer backed by the bundled Duck ToolBox RKP flow. */
+    const val CDI_ID = "cdi_leaf"
 
     const val EVOKER_TITLE = "evoker.qzz.io"
     const val KOWX712_TITLE = "keybox.kowx712.cc"
     const val RKP_TITLE = "RKP"
+    const val CDI_TITLE = "CDI_Leaf seed"
 
     fun sourceTitle(id: String): String = when (id) {
         EVOKER_ID -> EVOKER_TITLE
         KOWX712_ID -> KOWX712_TITLE
         RKP_ID -> RKP_TITLE
+        CDI_ID -> CDI_TITLE
         else -> id
     }
 

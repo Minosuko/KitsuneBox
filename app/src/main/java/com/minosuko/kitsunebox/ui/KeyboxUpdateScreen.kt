@@ -6,6 +6,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.minosuko.kitsunebox.AppState
@@ -13,11 +17,14 @@ import com.minosuko.kitsunebox.AppViewModel
 import com.minosuko.kitsunebox.data.KeyboxRepository
 import com.minosuko.kitsunebox.i18n.tr
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
 import ui.feice.mochi.basic.MochiButton
 import ui.feice.mochi.basic.MochiButtonStyle
-import ui.feice.mochi.basic.MochiSegmentedControl
+import ui.feice.mochi.basic.MochiDropdown
+import ui.feice.mochi.basic.MochiItem
 import ui.feice.mochi.basic.MochiSwitch
 import ui.feice.mochi.basic.Text
+import ui.feice.mochi.icons.MochiLucideIcon
 import ui.feice.mochi.list.MochiListRow
 import ui.feice.mochi.list.mochiListSection
 import ui.feice.mochi.navigation.LocalMochiBottomBarInset
@@ -39,17 +46,20 @@ fun KeyboxUpdateScreen(
     val glassColors = glassListColors()
     val sourceLabels = persistentListOf(
         tr("RKP (prefer RKP-rooted)"),
+        tr("CDI_Leaf seed"),
         KeyboxRepository.EVOKER_TITLE,
         KeyboxRepository.KOWX712_TITLE,
     )
     fun indexOf(id: String): Int = when (id) {
         KeyboxRepository.RKP_ID -> 0
-        KeyboxRepository.EVOKER_ID -> 1
-        else -> 2
+        KeyboxRepository.CDI_ID -> 1
+        KeyboxRepository.EVOKER_ID -> 2
+        else -> 3
     }
     fun idOf(index: Int): String = when (index) {
         0 -> KeyboxRepository.RKP_ID
-        1 -> KeyboxRepository.EVOKER_ID
+        1 -> KeyboxRepository.CDI_ID
+        2 -> KeyboxRepository.EVOKER_ID
         else -> KeyboxRepository.KOWX712_ID
     }
 
@@ -71,7 +81,7 @@ fun KeyboxUpdateScreen(
             row(key = "last") {
                 MochiListRow(
                     title = tr("Last update"),
-                    value = formatKeyboxAge(settings.keyboxAutoUpdatedAt),
+                    value = formatKeyboxAge(state.keyboxUpdate.lastAttemptAt),
                 )
             }
             row(key = "current") {
@@ -103,36 +113,20 @@ fun KeyboxUpdateScreen(
             header = tr("Sources"),
         ) {
             row(key = "primary") {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 12.dp),
-                ) {
-                    Text(tr("Primary source"), style = MochiTheme.textStyles.bodyLarge)
-                    Spacer(Modifier.height(8.dp))
-                    MochiSegmentedControl(
-                        selectedIndex = indexOf(settings.keyboxPrimarySource),
-                        onSelect = { viewModel.setKeyboxPrimarySource(idOf(it)) },
-                        items = sourceLabels,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
+                SourceDropdown(
+                    title = tr("Primary source"),
+                    labels = sourceLabels,
+                    selectedIndex = indexOf(settings.keyboxPrimarySource),
+                    onSelect = { viewModel.setKeyboxPrimarySource(idOf(it)) },
+                )
             }
             row(key = "fallback") {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 12.dp),
-                ) {
-                    Text(tr("Fallback source"), style = MochiTheme.textStyles.bodyLarge)
-                    Spacer(Modifier.height(8.dp))
-                    MochiSegmentedControl(
-                        selectedIndex = indexOf(settings.keyboxFallbackSource),
-                        onSelect = { viewModel.setKeyboxFallbackSource(idOf(it)) },
-                        items = sourceLabels,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
+                SourceDropdown(
+                    title = tr("Fallback source"),
+                    labels = sourceLabels,
+                    selectedIndex = indexOf(settings.keyboxFallbackSource),
+                    onSelect = { viewModel.setKeyboxFallbackSource(idOf(it)) },
+                )
             }
         }
 
@@ -166,6 +160,39 @@ fun KeyboxUpdateScreen(
 
         item(key = "bottom-space") {
             Spacer(Modifier.height(LocalMochiBottomBarInset.current + 24.dp))
+        }
+    }
+}
+
+@Composable
+private fun SourceDropdown(
+    title: String,
+    labels: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val options = remember(labels) { labels.map { MochiItem(label = it) }.toImmutableList() }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 18.dp, vertical = 12.dp),
+    ) {
+        Text(title, style = MochiTheme.textStyles.bodyLarge)
+        Spacer(Modifier.height(6.dp))
+        MochiDropdown(
+            expanded = expanded,
+            onExpandedChange = { expanded = it },
+            items = options,
+            selectedIndex = selectedIndex.coerceIn(0, labels.lastIndex),
+            onItemClick = { index ->
+                onSelect(index)
+                expanded = false
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(labels[selectedIndex.coerceIn(0, labels.lastIndex)], modifier = Modifier.weight(1f))
+            MochiLucideIcon("chevron-down", size = 16.dp)
         }
     }
 }

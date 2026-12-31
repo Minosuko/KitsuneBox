@@ -57,12 +57,19 @@ data class RkpRunResult(
     val log: String = "",
 )
 
+data class RkpInstallUi(
+    val running: Boolean = false,
+    val phase: String = "",
+    val fraction: Float = 0f,
+)
+
 data class RkpUi(
     val protocol: RkpProtocol = RkpProtocol.AUTO,
     val running: Boolean = false,
     val autoOverwrite: Boolean = false,
     val result: RkpRunResult? = null,
     val log: String = "",
+    val installProgress: RkpInstallUi = RkpInstallUi(),
 )
 
 /**
@@ -76,13 +83,13 @@ data class RkpUi(
  */
 object RkpSelfSign {
 
-    private const val ROOT_DIR = "/data/adb/kitsunebox-rkp"
-    private const val DATA_DIR = "$ROOT_DIR/data"
-    private const val VAR_DIR = "$DATA_DIR/var"
-    private const val DUCK_BIN = "$ROOT_DIR/bin/duckd"
+    internal const val ROOT_DIR = "/data/adb/kitsunebox-rkp"
+    internal const val DATA_DIR = "$ROOT_DIR/data"
+    internal const val VAR_DIR = "$DATA_DIR/var"
+    internal const val DUCK_BIN = "$ROOT_DIR/bin/duckd"
+    internal const val RESULT_JSON = "$ROOT_DIR/result.json"
+    internal const val RESULT_ERR = "$ROOT_DIR/result.err"
     private const val DUCK_ASSET = "duck/duckd"
-    private const val RESULT_JSON = "$ROOT_DIR/result.json"
-    private const val RESULT_ERR = "$ROOT_DIR/result.err"
     private const val MODULE_PROP =
         "id=kitsunebox_rkp\nname=KitsuneBox RKP Helper\nversion=v1\nversionCode=1\nauthor=KitsuneBox\ndescription=Bundled Duck RKP helper\n"
     private const val DUCK_SHA256 = "e1b2e02c03ca2fce6a543e1fc43ef8cbb3812d45b3b0571209508ed23fa200e7"
@@ -154,7 +161,7 @@ object RkpSelfSign {
             )
         }.toList()
 
-    private suspend fun prepareRuntime(context: Context): String? {
+    internal suspend fun prepareRuntime(context: Context): String? {
         val setup = Shell.su(
             "id; mkdir -p '$ROOT_DIR/bin' '$ROOT_DIR/data' && chmod 755 '$ROOT_DIR' '$ROOT_DIR/bin' '$ROOT_DIR/data'",
             30_000,
@@ -353,6 +360,8 @@ object RkpSelfSign {
         Shell.su("rm -rf '$VAR_DIR' '$RESULT_JSON' '$RESULT_ERR'", 15_000, sensitive = true)
     }
 
+    internal suspend fun cleanupRuntime() = cleanup()
+
     /** Log only uses metadata from the result; keyboxXml never enters the log. */
     internal fun resultLogLines(result: RkpRunResult): List<String> = buildList {
         if (result.success) {
@@ -391,7 +400,7 @@ object RkpSelfSign {
             completedAt = started,
         )
 
-    private fun shellIssue(result: ShellResult): String {
+    internal fun shellIssue(result: ShellResult): String {
         if (result.timedOut) return tr("Command timed out")
         return result.err.trim().lineSequence().lastOrNull { it.isNotBlank() }?.take(300)
             ?: "exit=${result.code}"
@@ -408,7 +417,7 @@ object RkpSelfSign {
 }
 
 /** Emits the full log to the UI after every append, so progress is visible while running. */
-private class RkpLog(private val onUpdate: (String) -> Unit) {
+internal class RkpLog(private val onUpdate: (String) -> Unit) {
     private val lines = mutableListOf<String>()
     private var statusIndex = -1
 

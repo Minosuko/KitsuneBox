@@ -1,9 +1,11 @@
 package com.minosuko.kitsunebox.core
 
+import android.content.Context
 import com.minosuko.kitsunebox.data.Http
 import com.minosuko.kitsunebox.data.KeyboxItem
 import com.minosuko.kitsunebox.data.KeyboxRepository
 import com.minosuko.kitsunebox.data.KeyboxStatus
+import com.minosuko.kitsunebox.data.RkpSeedStore
 import com.minosuko.kitsunebox.i18n.tr
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -33,13 +35,61 @@ object KeyboxAutoUpdater {
         val rkp: Boolean = false,
     )
 
-    suspend fun run(targetPath: String, primary: String, fallback: String): Outcome =
+    suspend fun run(
+        context: Context,
+        targetPath: String,
+        primary: String,
+        fallback: String,
+    ): Outcome =
         withContext(Dispatchers.IO) {
             // Source order: primary, then the fallback (deduplicated). The RKP pseudo source
-            // expands to both repositories with the RKP-rooted entries ranked first.
+            // expands to both repositories with the RKP-rooted entries ranked first. The CDI_Leaf
+            // source signs a fresh keybox locally with the saved encrypted seed before installing.
             val errors = mutableListOf<String>()
             for (sourceId in orderedSources(primary, fallback)) {
                 try {
+                    if (sourceId == KeyboxRepository.CDI_ID) {
+                        val seed = RkpSeedStore(context).loadSeed()
+                        if (seed.isNullOrBlank()) {
+                            errors += tr(
+                                "{0}: {1}",
+                                KeyboxRepository.sourceTitle(sourceId),
+                                tr("Save a CDI_Leaf seed before signing"),
+                            )
+                            continue
+                        }
+                        val signed = RkpCdiSign.sign(context, seed, autoOverwrite = false)
+                        if (!signed.success) {
+                            errors += tr(
+                                "{0}: {1}",
+                                KeyboxRepository.sourceTitle(sourceId),
+                                signed.error ?: tr("Unknown error"),
+                            )
+                            continue
+                        }
+                        val xml = signed.keyboxXml
+                        if (xml.isNullOrBlank()) {
+                            errors += tr("{0}: the downloaded keybox failed validation", KeyboxRepository.sourceTitle(sourceId))
+                            continue
+                        }
+                        val bytes = xml.toByteArray(Charsets.UTF_8)
+                        if (!KeyboxParser.parse(bytes).valid) {
+                            errors += tr("{0}: the downloaded keybox failed validation", KeyboxRepository.sourceTitle(sourceId))
+                            continue
+                        }
+                        val installed = KeyboxInstaller.install(targetPath, bytes) { }
+                        if (installed.success) {
+                            return@withContext Outcome(
+                                ok = true,
+                                message = tr("Keybox updated: CDI_Leaf seed"),
+                                sourceTitle = KeyboxRepository.sourceTitle(sourceId),
+                                keyboxName = tr("CDI_Leaf seed"),
+                                rkp = true,
+                            )
+                        }
+                        errors += tr("{0}: {1}", KeyboxRepository.sourceTitle(sourceId), installed.title)
+                        continue
+                    }
                     val pool = poolFor(sourceId)
                     val best = pool.firstOrNull() ?: continue
                     val url = best.downloadUrl ?: continue
@@ -76,7 +126,7 @@ object KeyboxAutoUpdater {
         }
 
     /** Ordered list of concrete source ids to try, honouring the primary / fallback choice. */
-    private fun orderedSources(primary: String, fallback: String): List<String> {
+    internal fun orderedSources(primary: String, fallback: String): List<String> {
         val ids = mutableListOf<String>()
         fun push(id: String) {
             if (ids.contains(id)) return
@@ -86,7 +136,9 @@ object KeyboxAutoUpdater {
                     ids += KeyboxRepository.EVOKER_ID
                     ids += KeyboxRepository.KOWX712_ID
                 }
-                KeyboxRepository.EVOKER_ID, KeyboxRepository.KOWX712_ID -> ids += id
+                KeyboxRepository.EVOKER_ID,
+                KeyboxRepository.KOWX712_ID,
+                KeyboxRepository.CDI_ID -> ids += id
             }
         }
         push(primary)

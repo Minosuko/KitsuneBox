@@ -264,12 +264,12 @@ fun HomeScreen(
             )
         }
 
-        // Experimental device RKP keybox self-signing.
+        // RKP keybox signing: device RKP and CDI_Leaf seed.
         item(key = "rkp-card") {
             HomeGridCard(
                 modifier = Modifier.fillMaxWidth(),
-                title = tr("Keybox self-sign (experimental)"),
-                summary = tr("Generate keybox with device RKP"),
+                title = tr("RKP"),
+                summary = tr("Generate keybox with device RKP or CDI_Leaf seed"),
                 icon = "file-key",
                 iconContainer = scheme.primaryContainer,
                 iconContent = scheme.onPrimaryContainer,
